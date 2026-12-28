@@ -347,8 +347,10 @@ function openModal(sid) {
   if (!state.speciesLoaded) loadSpecies().catch(() => {});
   state.activeSighting = s;
   resetDeleteArm();
-  $('mRelabelFold').classList.remove('open');
+  $('mManageFold').classList.remove('open');
   $('mDetailsFold').classList.remove('open');
+  $('mManageToggle').classList.remove('active');
+  $('mDetailsToggle').classList.remove('active');
 
   $('mTitle').textContent = s.effective_species + (s.false_positive ? ' (FP)' : '');
   $('mConf').textContent = pct(s.fused_confidence);
@@ -364,7 +366,7 @@ function openModal(sid) {
   $('mMediaTabs').querySelectorAll('button').forEach(b => b.onclick = () => showModalMedia(s, b.dataset.mm));
   showModalMedia(s, modes[0] ? modes[0][0] : 'crop');
 
-  $('mConfirm').style.display = (!s.verified && !s.false_positive) ? '' : 'none';
+  $('mConfirmRow').style.display = (!s.verified && !s.false_positive) ? 'flex' : 'none';
   $('mTechMeta').textContent = `${fmtTimeFull(s.ts)} · Visual ${pct(s.visual_confidence)} · YOLO ${pct(s.yolo_confidence)} · ${s.frames_voted} frames`;
 
   const al = $('mAudioLine');
@@ -390,14 +392,19 @@ function closeModal() {
 }
 $('mClose').onclick = closeModal;
 $('detailModal').onclick = e => { if (e.target.id === 'detailModal') closeModal(); };
-$('mRelabelToggle').onclick = () => {
+$('mManageToggle').onclick = () => {
   $('mDetailsFold').classList.remove('open');
-  const open = $('mRelabelFold').classList.toggle('open');
-  if (open) $('mSpeciesInput').focus();
+  $('mDetailsToggle').classList.remove('active');
+  const open = $('mManageFold').classList.toggle('open');
+  $('mManageToggle').classList.toggle('active', open);
+  if (!open) resetDeleteArm();
 };
 $('mDetailsToggle').onclick = () => {
-  $('mRelabelFold').classList.remove('open');
-  $('mDetailsFold').classList.toggle('open');
+  $('mManageFold').classList.remove('open');
+  $('mManageToggle').classList.remove('active');
+  resetDeleteArm();
+  const open = $('mDetailsFold').classList.toggle('open');
+  $('mDetailsToggle').classList.toggle('active', open);
 };
 $('mSaveLabel').onclick = async () => {
   if (!state.activeSighting) return;
