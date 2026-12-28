@@ -119,7 +119,7 @@ async function loadSightings() {
             <span class="badge">${s.zone_name || 'Porch'}</span>
             <span style="display:flex;gap:4px">
               ${s.audio_confirmed ? `<span class="badge audio">Audio ✓ ${s.audio_delta_s ?? 0}s</span>` : ''}
-              ${s.manual_species ? `<span class="badge manual">Relabeled</span>` : ''}
+              ${s.manual_species ? `<span class="badge manual">Relabeled</span>` : (s.verified ? `<span class="badge manual">Verified ✓</span>` : '')}
               ${s.clip_path ? `<span class="badge">Clip</span>` : ''}
             </span>
           </div>
@@ -138,6 +138,7 @@ async function loadSightings() {
           ${s.audio_confirmed ? `<div style="font-size:11.5px;color:#86efac">Heard: ${s.audio_species} (${pct(s.audio_confidence)}) on ${s.audio_source || 'BirdNET-Go'}</div>` : ''}
           ${top3 ? `<div class="top3">${top3}</div>` : ''}
           <div class="cfoot">
+            ${(!s.verified && !s.false_positive) ? `<button class="btn sm primary" data-verify="${s.id}">Confirm ✓</button>` : ''}
             <button class="btn sm" data-open="${s.id}">Inspect / Relabel</button>
             <button class="btn sm danger" data-del="${s.id}">Delete</button>
           </div>
@@ -147,6 +148,15 @@ async function loadSightings() {
 
   grid.querySelectorAll('[data-sid],[data-open]').forEach(el => {
     el.onclick = () => openModal(Number(el.dataset.sid || el.dataset.open));
+  });
+  grid.querySelectorAll('[data-verify]').forEach(el => {
+    el.onclick = async () => {
+      await api(`api/sightings/${el.dataset.verify}`, {
+        method: 'PATCH', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ verified: true })
+      });
+      await loadAll();
+    };
   });
   grid.querySelectorAll('[data-del]').forEach(el => {
     el.onclick = async () => {
@@ -169,6 +179,7 @@ function openModal(sid) {
   if (s.clip_path) blocks.push(`<div style="grid-column:1/-1"><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Visit Clip</div><video src="media/${s.clip_path}" controls autoplay loop muted playsinline></video></div>`);
   $('mMedia').innerHTML = blocks.join('');
   $('mSpeciesInput').value = s.manual_species || s.species || '';
+  $('mConfirm').textContent = s.verified ? 'Verified ✓' : 'Confirm ✓';
   $('mToggleFp').textContent = s.false_positive ? 'Unmark False Positive' : 'Mark False Positive';
   $('detailModal').classList.add('open');
 }
@@ -179,7 +190,16 @@ $('mSaveLabel').onclick = async () => {
   if (!state.activeSighting) return;
   await api(`api/sightings/${state.activeSighting.id}`, {
     method: 'PATCH', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ manual_species: $('mSpeciesInput').value.trim(), false_positive: false })
+    body: JSON.stringify({ manual_species: $('mSpeciesInput').value.trim(), verified: true, false_positive: false })
+  });
+  $('detailModal').classList.remove('open');
+  await loadAll();
+};
+$('mConfirm').onclick = async () => {
+  if (!state.activeSighting) return;
+  await api(`api/sightings/${state.activeSighting.id}`, {
+    method: 'PATCH', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ verified: !state.activeSighting.verified, false_positive: false })
   });
   $('detailModal').classList.remove('open');
   await loadAll();
@@ -448,8 +468,8 @@ async function loadSpecies() {
   $('speciesStatsBody').innerHTML = (st.species_breakdown || []).map(r => `
     <tr>
       <td><b>${r.sp}</b><div style="font-size:11px;color:var(--muted);font-style:italic">${r.sci||''}</div></td>
-      <td>${r.visits}</td><td>${r.visits_today}</td><td>${r.audio_matches}</td><td>${pct(r.max_conf)}</td>
-    </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No sightings yet.</td></tr>';
+      <td>${r.visits}</td><td>${r.visits_today}</td><td>${r.audio_matches}</td><td>${r.prototype_crops ? `${r.prototype_crops} crops` : '—'}</td><td>${pct(r.max_conf)}</td>
+    </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">No sightings yet.</td></tr>';
 
   $('checklistBody').innerHTML = state.species.map((s, idx) => `
     <tr>
@@ -499,7 +519,7 @@ function renderWorkers(workers) {
       <td><span class="pill ${w.online?'ok':'warn'}">${w.online?'Online':'Offline'}</span></td>
       <td>${w.device || '—'}<div style="font-size:11px;color:var(--muted)">${st.arbiter_state || ''}</div></td>
       <td>v${w.code_version || '?'}</td>
-      <td>${st.frames_checked ?? 0} checked · ${st.corrupt_skipped ?? 0} skipped · ${st.visits_uploaded ?? 0} visits</td>
+      <td>${st.frames_checked ?? 0} checked · ${st.corrupt_skipped ?? 0} skipped · ${st.visits_uploaded ?? 0} visits${st.prototype_crops ? `<div style="font-size:11px;color:#86efac">Few-shot: ${st.prototype_species} spp / ${st.prototype_crops} crops</div>` : ''}</td>
       <td><button class="btn sm danger" data-wdel="${w.id}">Remove</button></td>
     </tr>`;
   }).join('') || '<tr><td colspan="6" style="color:var(--muted)">No workers paired yet. Click "Generate Install Command" above.</td></tr>';

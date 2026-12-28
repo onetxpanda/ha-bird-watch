@@ -98,6 +98,7 @@ class BirdWatchApp:
             self.db,
             str(self.options.get("birdnet_url") or ""),
             camera_source=str(self.options.get("birdnet_camera_source") or "Birds camera"),
+            on_audio_recorded=self._retroactive_fuse_audio,
         )
         self.mqtt = BirdWatchMQTT(
             birdnet_topic=str(self.options.get("birdnet_mqtt_topic") or "birdnet"),
@@ -108,6 +109,37 @@ class BirdWatchApp:
         self._live_jpg: bytes | None = None
         self._live_jpg_ts: float = 0.0
         self._live_lock = asyncio.Lock()
+
+    def _retroactive_fuse_audio(self, audio_ts: float) -> None:
+        """Re-score recent non-manual sightings within ±audio_window_s when a new BirdNET-Go call arrives."""
+        window_s = float(self.options.get("audio_window_s") or 60.0)
+        candidates = self.db.find_sightings_in_window(audio_ts, window_s=window_s)
+        changed_any = False
+        for s in candidates:
+            vtop = s.get("visual_top") or []
+            if not vtop:
+                continue
+            fused = self.birdnet.fuse_prediction(float(s["ts"]), vtop, window_s=window_s)
+            improved = (
+                (fused["audio_confirmed"] and not s["audio_confirmed"])
+                or (fused["fused_confidence"] > float(s["fused_confidence"]) + 0.005)
+                or (fused["species"] != s["species"] and fused["audio_confirmed"])
+            )
+            if improved:
+                updated = self.db.update_sighting_fusion(s["id"], fused)
+                changed_any = True
+                log.info(
+                    "Retroactive audio fusion updated sighting #%d: %s -> %s (%.2f -> %.2f, mic=%s, Δ%.1fs)",
+                    s["id"],
+                    s["species"],
+                    fused["species"],
+                    float(s["fused_confidence"]),
+                    float(fused["fused_confidence"]),
+                    fused["audio_source"],
+                    fused["audio_delta_s"] or 0.0,
+                )
+        if changed_any:
+            self.mqtt.publish_stats(self.db.stats_summary())
 
     def advertise_hub_url(self) -> str:
         adv = str(self.options.get("advertise_url") or "").strip().rstrip("/")
@@ -283,6 +315,7 @@ class BirdWatchApp:
             manual_species=ms,
             manual_scientific=msc,
             false_positive=body.get("false_positive"),
+            verified=body.get("verified"),
             notes=body.get("notes"),
         )
         if not updated:
@@ -415,6 +448,8 @@ class BirdWatchApp:
         app.router.add_get("/api/worker/manifest", self._w_manifest)
         app.router.add_get("/api/worker/package.tar.gz", self._w_package)
         app.router.add_get("/api/worker/config", self._w_config)
+        app.router.add_get("/api/worker/prototypes", self._w_prototypes)
+        app.router.add_get("/api/worker/media/crops/{name}", self._w_crop_media)
         app.router.add_post("/api/worker/checkin", self._w_checkin)
         app.router.add_post("/api/worker/sighting", self._w_upload_sighting)
         return app
@@ -464,6 +499,7 @@ class BirdWatchApp:
         return web.json_response(
             {
                 "config_hash": self.db.config_hash(self.options),
+                "prototypes_hash": self.db.prototypes_hash(),
                 "stream_name": self.options.get("stream_name") or "birds_camera",
                 "sub_stream_name": self.options.get("sub_stream_name") or "",
                 "restream_url": self.worker_restream_url(),
@@ -475,6 +511,21 @@ class BirdWatchApp:
             }
         )
 
+    async def _w_prototypes(self, request: web.Request) -> web.Response:
+        self._require_worker(request)
+        samples = self.db.list_prototype_samples()
+        return web.json_response({"prototypes_hash": self.db.prototypes_hash(), "samples": samples})
+
+    async def _w_crop_media(self, request: web.Request) -> web.Response:
+        self._require_worker(request)
+        name = request.match_info["name"]
+        if "/" in name or "\\" in name or ".." in name:
+            return web.Response(status=400, text="Bad path")
+        p = self.db.media_dir / "crops" / name
+        if not p.is_file():
+            return web.Response(status=404, text="Not found")
+        return web.FileResponse(p, headers={"Content-Type": "image/jpeg"})
+
     async def _w_checkin(self, request: web.Request) -> web.Response:
         w = self._require_worker(request)
         body = await request.json()
@@ -483,6 +534,7 @@ class BirdWatchApp:
             {
                 "ok": True,
                 "config_hash": self.db.config_hash(self.options),
+                "prototypes_hash": self.db.prototypes_hash(),
                 **self.bundler.manifest(),
             }
         )

@@ -163,6 +163,10 @@ class BirdWatchDB:
                 );
                 """
             )
+            # Safe schema migrations for existing installations
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(sightings)").fetchall()}
+            if "verified" not in cols:
+                self._conn.execute("ALTER TABLE sightings ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
             if self._get_kv("zones") is None:
                 self._set_kv("zones", DEFAULT_ZONES)
             if self._get_kv("species") is None:
@@ -340,9 +344,90 @@ class BirdWatchDB:
         d["bbox"] = json.loads(d.pop("bbox_json", "[]") or "[]")
         d["audio_confirmed"] = bool(d["audio_confirmed"])
         d["false_positive"] = bool(d["false_positive"])
+        d["verified"] = bool(d.get("verified", 0))
         d["effective_species"] = d["manual_species"] or d["species"]
         d["effective_scientific"] = d["manual_scientific"] or d["scientific_name"]
         return d
+
+    def find_sightings_in_window(self, center_ts: float, window_s: float = 60.0) -> list[dict[str, Any]]:
+        """Find non-FP, non-manually-relabeled sightings within ±window_s for retroactive audio fusion."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM sightings
+                WHERE false_positive = 0
+                  AND manual_species = ''
+                  AND ts BETWEEN ? AND ?
+                ORDER BY ts DESC
+                """,
+                (center_ts - window_s, center_ts + window_s),
+            ).fetchall()
+            return [self._row_to_sighting(r) for r in rows]
+
+    def update_sighting_fusion(self, sid: int, fused: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE sightings
+                SET species=?, scientific_name=?, fused_confidence=?,
+                    audio_confirmed=?, audio_species=?, audio_confidence=?,
+                    audio_source=?, audio_delta_s=?
+                WHERE id=? AND manual_species='' AND false_positive=0
+                """,
+                (
+                    str(fused["species"]),
+                    str(fused.get("scientific_name") or ""),
+                    float(fused["fused_confidence"]),
+                    1 if fused.get("audio_confirmed") else 0,
+                    str(fused.get("audio_species") or ""),
+                    float(fused.get("audio_confidence") or 0.0),
+                    str(fused.get("audio_source") or ""),
+                    fused.get("audio_delta_s"),
+                    sid,
+                ),
+            )
+            self._conn.commit()
+            return self.get_sighting(sid)
+
+    def list_prototype_samples(self, max_per_species: int = 20) -> list[dict[str, Any]]:
+        """Return confirmed or manually relabeled crops used for BioCLIP-2 few-shot visual prototypes."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, COALESCE(NULLIF(manual_species,''), species) AS sp,
+                       COALESCE(NULLIF(manual_scientific,''), scientific_name) AS sci,
+                       crop_path
+                FROM sightings
+                WHERE false_positive = 0
+                  AND crop_path != ''
+                  AND (verified = 1 OR manual_species != '')
+                ORDER BY ts DESC
+                """
+            ).fetchall()
+        counts: dict[str, int] = {}
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            sp = str(r["sp"] or "").strip()
+            if not sp or sp.lower() == "unknown bird":
+                continue
+            c = counts.get(sp, 0)
+            if c >= max_per_species:
+                continue
+            counts[sp] = c + 1
+            out.append(
+                {
+                    "id": r["id"],
+                    "common_name": sp,
+                    "scientific_name": str(r["sci"] or ""),
+                    "crop_name": Path(str(r["crop_path"])).name,
+                }
+            )
+        return out
+
+    def prototypes_hash(self) -> str:
+        samples = self.list_prototype_samples()
+        raw = json.dumps([(s["id"], s["common_name"], s["crop_name"]) for s in samples], separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def get_sighting(self, sid: int) -> dict[str, Any] | None:
         with self._lock:
@@ -381,6 +466,7 @@ class BirdWatchDB:
         manual_species: str | None = None,
         manual_scientific: str | None = None,
         false_positive: bool | None = None,
+        verified: bool | None = None,
         notes: str | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
@@ -390,10 +476,14 @@ class BirdWatchDB:
             ms = cur["manual_species"] if manual_species is None else manual_species.strip()
             msc = cur["manual_scientific"] if manual_scientific is None else manual_scientific.strip()
             fp = cur["false_positive"] if false_positive is None else bool(false_positive)
+            if verified is None:
+                vf = True if (manual_species is not None and ms and not fp) else (False if fp else cur["verified"])
+            else:
+                vf = bool(verified) and not fp
             nt = cur["notes"] if notes is None else notes
             self._conn.execute(
-                "UPDATE sightings SET manual_species=?, manual_scientific=?, false_positive=?, notes=? WHERE id=?",
-                (ms, msc, 1 if fp else 0, nt, sid),
+                "UPDATE sightings SET manual_species=?, manual_scientific=?, false_positive=?, verified=?, notes=? WHERE id=?",
+                (ms, msc, 1 if fp else 0, 1 if vf else 0, nt, sid),
             )
             self._conn.commit()
             return self.get_sighting(sid)
@@ -440,6 +530,7 @@ class BirdWatchDB:
                     COUNT(*) AS visits,
                     SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) AS visits_today,
                     SUM(audio_confirmed) AS audio_matches,
+                    SUM(CASE WHEN (verified = 1 OR manual_species != '') AND crop_path != '' THEN 1 ELSE 0 END) AS prototype_crops,
                     MAX(fused_confidence) AS max_conf,
                     MAX(ts) AS last_seen
                 FROM sightings

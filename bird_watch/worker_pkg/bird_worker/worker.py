@@ -137,11 +137,12 @@ class BirdWatchWorker:
         self.cuda_available = torch.cuda.is_available()
         self.gpu = OpportunisticGPU(label="bird-watch-worker")
         self.detector = BirdDetector("yolo11s.pt")
-        self.classifier = BioCLIPClassifier()
+        self.classifier = BioCLIPClassifier(proto_cache_dir=BASE_DIR / "cache" / "prototypes")
         self.stream: KeyframeStream | None = None
         self.clips: RollingClipBuffer | None = None
         self.cfg: dict[str, Any] = {}
         self.config_hash = ""
+        self.prototypes_hash = ""
         self.device = "cpu"
         self.stop_flag = False
         self.frames_checked = 0
@@ -173,6 +174,8 @@ class BirdWatchWorker:
         self.cfg = cfg
         self.config_hash = cfg.get("config_hash") or ""
         self.classifier.update_species(cfg.get("species") or [])
+        if cfg.get("prototypes_hash") and cfg.get("prototypes_hash") != self.prototypes_hash:
+            self._pull_prototypes()
         stream_name = cfg.get("stream_name") or "birds_camera"
         if stream_name != old_stream or self.stream is None:
             if self.stream:
@@ -190,6 +193,25 @@ class BirdWatchWorker:
             len(cfg.get("zones") or []),
             len(cfg.get("species") or []),
         )
+
+    def _pull_prototypes(self) -> None:
+        try:
+            r = self.sess.get(f"{HUB_URL}/api/worker/prototypes", timeout=10)
+            r.raise_for_status()
+            d = r.json()
+            samples = d.get("samples") or []
+
+            def _fetch(crop_name: str) -> bytes | None:
+                try:
+                    cr = self.sess.get(f"{HUB_URL}/api/worker/media/crops/{crop_name}", timeout=10)
+                    return cr.content if cr.status_code == 200 else None
+                except Exception:
+                    return None
+
+            self.classifier.update_prototypes(samples, _fetch)
+            self.prototypes_hash = d.get("prototypes_hash") or ""
+        except Exception as exc:
+            log.warning("Failed to sync few-shot prototypes: %s", exc)
 
     def _self_update(self, new_ver: str, new_sha: str) -> None:
         log.info("Self-updating worker package to v%s (%s)...", new_ver, new_sha[:10])
@@ -232,6 +254,8 @@ class BirdWatchWorker:
                 "corrupt_skipped": self.stream.corrupt_skipped if self.stream else 0,
                 "visits_uploaded": self.visits_uploaded,
                 "config_hash": self.config_hash,
+                "prototype_species": self.classifier.prototype_species_count,
+                "prototype_crops": self.classifier.prototype_crops_count,
             },
         }
         try:
@@ -242,6 +266,8 @@ class BirdWatchWorker:
                     self._self_update(d.get("code_version") or "0.0.0", d["package_sha256"])
                 if d.get("config_hash") and d["config_hash"] != self.config_hash:
                     self._pull_config()
+                if d.get("prototypes_hash") and d["prototypes_hash"] != self.prototypes_hash:
+                    self._pull_prototypes()
         except Exception as exc:
             log.warning("Checkin failed: %s", exc)
 

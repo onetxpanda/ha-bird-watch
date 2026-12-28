@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import aiohttp
 
@@ -19,10 +19,17 @@ log = logging.getLogger("bird_watch.birdnet")
 class BirdNETBridge:
     """Syncs local BirdNET-Go species list and recent audio detections for two-way fusion."""
 
-    def __init__(self, db: BirdWatchDB, birdnet_url: str, camera_source: str = "Birds camera") -> None:
+    def __init__(
+        self,
+        db: BirdWatchDB,
+        birdnet_url: str,
+        camera_source: str = "Birds camera",
+        on_audio_recorded: Callable[[float], None] | None = None,
+    ) -> None:
         self.db = db
         self.birdnet_url = (birdnet_url or "").rstrip("/")
         self.camera_source = (camera_source or "").strip().lower()
+        self.on_audio_recorded = on_audio_recorded
         self.last_sync_ts: float = 0.0
         self.last_error: str | None = None
         self.species_synced: int = 0
@@ -79,6 +86,8 @@ class BirdNETBridge:
             except ValueError:
                 pass
         self.db.record_audio_event(ts, common, sci, conf, src, external_id=ext_id)
+        if self.on_audio_recorded and abs(time.time() - ts) < 600:
+            self.on_audio_recorded(ts)
 
     def ingest_mqtt_payload(self, payload: dict[str, Any]) -> None:
         """Ingest a real-time BirdNET-Go MQTT detection JSON message."""
@@ -114,6 +123,8 @@ class BirdNETBridge:
                 pass
         self.db.record_audio_event(ts, common, sci, conf, src)
         log.info("BirdNET-Go MQTT audio: %s (%.2f) from '%s'", common, conf, src)
+        if self.on_audio_recorded:
+            self.on_audio_recorded(ts)
 
     def fuse_prediction(
         self,

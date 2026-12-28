@@ -156,7 +156,7 @@
           <div style="font-weight:700">Visual Species Breakdown</div>
         </div>
         <table>
-          <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio Match</th><th>Best Conf</th></tr></thead>
+          <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio</th><th>Learned</th><th>Best Conf</th></tr></thead>
           <tbody id="speciesStatsBody"></tbody>
         </table>
 
@@ -236,7 +236,8 @@
       <div class="filters">
         <input id="mSpeciesInput" list="speciesDatalist" type="text" placeholder="Choose or type species..." style="min-width:240px;flex:1"/>
         <datalist id="speciesDatalist"></datalist>
-        <button class="btn primary sm" id="mSaveLabel">Save Label</button>
+        <button class="btn primary sm" id="mSaveLabel">Save &amp; Learn</button>
+        <button class="btn sm" id="mConfirm">Confirm ✓</button>
         <button class="btn sm" id="mToggleFp">Mark False Positive</button>
         <button class="btn danger sm" id="mDelete">Delete</button>
       </div>
