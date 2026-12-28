@@ -299,7 +299,7 @@ class RollingClipBuffer:
                 else None
             )
 
-            # Encode native-4K close-up video centered on the bird/zone (16:10, >=640x400)
+            # Encode native-4K close-up video matching make_display_crop (16:10, >=448x280, slight downward nest bias)
             crop_mp4_bytes: bytes | None = None
             if crop_pct and len(crop_pct) == 4:
                 x1p, y1p, x2p, y2p = [float(v) for v in crop_pct]
@@ -310,10 +310,10 @@ class RollingClipBuffer:
                 # Compute crop expression dynamically from input iw/ih so it works at any source resolution
                 vf_crop = (
                     f"crop="
-                    f"w='trunc(min(iw,min(ih*1.6,max(640,max(iw*{bwp:.4f}*2.8,ih*{bhp:.4f}*2.4*1.6))))/2)*2':"
-                    f"h='trunc(min(ih,min(iw/1.6,max(400,max(iw*{bwp:.4f}*2.8/1.6,ih*{bhp:.4f}*2.4))))/2)*2':"
+                    f"w='trunc(min(iw,min(ih*1.6,max(448,max(iw*{bwp:.4f}*2.2,ih*{bhp:.4f}*1.85*1.6))))/2)*2':"
+                    f"h='trunc(min(ih,min(iw/1.6,max(280,max(iw*{bwp:.4f}*2.2/1.6,ih*{bhp:.4f}*1.85))))/2)*2':"
                     f"x='max(0,min(iw-ow,iw*{cxp:.4f}-ow/2))':"
-                    f"y='max(0,min(ih-oh,ih*{cyp:.4f}-oh/2))'"
+                    f"y='max(0,min(ih-oh,ih*{cyp:.4f}-oh*0.42))'"
                 )
                 out_crop = tdp / "visit_crop.mp4"
                 ccmd = [
