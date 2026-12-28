@@ -357,8 +357,6 @@ roiCanvas.onmousemove = e => {
   }
   state.zonesDirty = true;
   drawZones();
-  const coordEl = document.querySelector(`[data-zcoord="${op.idx}"]`);
-  if (coordEl) coordEl.textContent = `${z.x1}%,${z.y1}% → ${z.x2}%,${z.y2}%`;
 };
 
 window.addEventListener('mouseup', e => {
@@ -405,7 +403,6 @@ function renderZoneList() {
         <label style="display:inline-flex;gap:5px;align-items:center">
           <input type="checkbox" data-zen="${idx}" ${z.enabled?'checked':''}/> Enabled
         </label>
-        <span data-zcoord="${idx}">${z.x1}%,${z.y1}% → ${z.x2}%,${z.y2}%</span>
         <button class="btn sm danger" data-zdel="${idx}">Remove</button>
       </div>
     </div>`).join('');
