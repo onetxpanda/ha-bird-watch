@@ -318,9 +318,18 @@ async function loadSightings(force = false) {
   });
 }
 
+let deleteArmed = false;
+let deleteTimer = null;
+
+function resetDeleteArm() {
+  deleteArmed = false;
+  if (deleteTimer) { clearTimeout(deleteTimer); deleteTimer = null; }
+  $('mDelete').textContent = 'Delete';
+}
+
 function showModalMedia(s, mode) {
   const stage = $('mMediaStage');
-  $('mMediaTabs').querySelectorAll('button').forEach(b => b.classList.toggle('primary', b.dataset.mm === mode));
+  $('mMediaTabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mm === mode));
   if (mode === 'clip' && s.clip_path) {
     stage.innerHTML = `<video src="media/${s.clip_path}" controls autoplay loop muted playsinline></video>`;
   } else if (mode === 'full' && s.full_path) {
@@ -337,46 +346,58 @@ function openModal(sid) {
   if (!s) return;
   if (!state.speciesLoaded) loadSpecies().catch(() => {});
   state.activeSighting = s;
-  $('mTitle').textContent = `${s.effective_species} — ${s.zone_name || 'Porch'}`;
-  $('mSub').textContent = `${fmtTimeFull(s.ts)} · Visual ${pct(s.visual_confidence)} · YOLO ${pct(s.yolo_confidence)} · ${s.frames_voted}f`;
+  resetDeleteArm();
+  $('mRelabelFold').classList.remove('open');
+  $('mDetailsFold').classList.remove('open');
+
+  $('mTitle').textContent = s.effective_species + (s.false_positive ? ' (FP)' : '');
+  $('mConf').textContent = pct(s.fused_confidence);
+  $('mSub').innerHTML = `<span>${s.zone_name || 'Porch'}</span><span>·</span><span>${fmtTime(s.ts)}</span>${s.audio_confirmed ? `<span class="pill ok" style="padding:1px 7px;font-size:11px">Audio ✓</span>` : ''}`;
 
   const modes = [];
-  if (s.clip_path) modes.push(['clip', 'Video Clip']);
+  if (s.clip_path) modes.push(['clip', 'Clip']);
   if (s.crop_path) modes.push(['crop', 'Close-up']);
-  if (s.full_path) modes.push(['full', 'Full Frame']);
-  $('mMediaTabs').innerHTML = modes.map(([k, lbl]) => `<button class="btn sm" data-mm="${k}">${lbl}</button>`).join('');
+  if (s.full_path) modes.push(['full', 'Full']);
+  $('mMediaTabs').innerHTML = modes.map(([k, lbl]) => `<button type="button" data-mm="${k}">${lbl}</button>`).join('');
+  $('mMediaTabs').style.display = modes.length > 1 ? 'inline-flex' : 'none';
   $('mMediaTabs').querySelectorAll('button').forEach(b => b.onclick = () => showModalMedia(s, b.dataset.mm));
   showModalMedia(s, modes[0] ? modes[0][0] : 'crop');
 
+  $('mConfirm').style.display = (!s.verified && !s.false_positive) ? '' : 'none';
+  $('mTechMeta').textContent = `${fmtTimeFull(s.ts)} · Visual ${pct(s.visual_confidence)} · YOLO ${pct(s.yolo_confidence)} · ${s.frames_voted} frames`;
+
   const al = $('mAudioLine');
   if (s.audio_confirmed) {
-    al.textContent = `Audio match: ${s.audio_species} (${pct(s.audio_confidence)}) on ${s.audio_source || 'BirdNET-Go'} (Δ${s.audio_delta_s ?? 0}s)`;
+    al.textContent = `Heard: ${s.audio_species} (${pct(s.audio_confidence)}) on ${s.audio_source || 'BirdNET-Go'} (Δ${s.audio_delta_s ?? 0}s)`;
     al.style.display = 'block';
   } else {
     al.style.display = 'none';
   }
 
   const top3 = (s.visual_top || []).slice(0, 3);
-  const tEl = $('mTop3');
-  if (top3.length) {
-    tEl.innerHTML = top3.map(t => `<div class="top3-row"><span>${t.common_name}</span><span>${pct(t.score)}</span></div>`).join('');
-    tEl.style.display = 'flex';
-  } else {
-    tEl.style.display = 'none';
-  }
+  $('mTop3').innerHTML = top3.map(t => `<div class="top3-row"><span>${t.common_name}</span><span>${pct(t.score)}</span></div>`).join('');
 
   $('mSpeciesInput').value = s.manual_species || s.species || '';
-  $('mConfirm').textContent = s.verified ? 'Verified ✓' : 'Confirm ✓';
-  $('mToggleFp').textContent = s.false_positive ? 'Unmark FP' : 'False Positive';
+  $('mToggleFp').textContent = s.false_positive ? 'Unmark FP' : 'Not a bird';
   $('detailModal').classList.add('open');
 }
 
 function closeModal() {
+  resetDeleteArm();
   $('detailModal').classList.remove('open');
   $('mMediaStage').innerHTML = '';
 }
 $('mClose').onclick = closeModal;
 $('detailModal').onclick = e => { if (e.target.id === 'detailModal') closeModal(); };
+$('mRelabelToggle').onclick = () => {
+  $('mDetailsFold').classList.remove('open');
+  const open = $('mRelabelFold').classList.toggle('open');
+  if (open) $('mSpeciesInput').focus();
+};
+$('mDetailsToggle').onclick = () => {
+  $('mRelabelFold').classList.remove('open');
+  $('mDetailsFold').classList.toggle('open');
+};
 $('mSaveLabel').onclick = async () => {
   if (!state.activeSighting) return;
   try {
@@ -393,7 +414,7 @@ $('mConfirm').onclick = async () => {
   try {
     await api(`api/sightings/${state.activeSighting.id}`, {
       method: 'PATCH', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ verified: !state.activeSighting.verified, false_positive: false })
+      body: JSON.stringify({ verified: true, false_positive: false })
     });
     closeModal();
     await loadAll(true);
@@ -411,7 +432,14 @@ $('mToggleFp').onclick = async () => {
   } catch (e) { showErr(e.message); }
 };
 $('mDelete').onclick = async () => {
-  if (!state.activeSighting || !confirm('Delete sighting?')) return;
+  if (!state.activeSighting) return;
+  if (!deleteArmed) {
+    deleteArmed = true;
+    $('mDelete').textContent = 'Confirm?';
+    deleteTimer = setTimeout(resetDeleteArm, 3500);
+    return;
+  }
+  resetDeleteArm();
   try {
     await api(`api/sightings/${state.activeSighting.id}`, { method: 'DELETE' });
     closeModal();
