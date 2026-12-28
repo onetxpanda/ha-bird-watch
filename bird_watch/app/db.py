@@ -424,9 +424,32 @@ class BirdWatchDB:
             )
         return out
 
+    def list_fp_samples(self, max_total: int = 40) -> list[dict[str, Any]]:
+        """Return marked false-positive crops for visual FP rejection in BioCLIP-2 image space."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, crop_path
+                FROM sightings
+                WHERE false_positive = 1
+                  AND crop_path != ''
+                ORDER BY ts DESC
+                LIMIT ?
+                """,
+                (max_total,),
+            ).fetchall()
+        return [{"id": r["id"], "crop_name": Path(str(r["crop_path"])).name} for r in rows]
+
     def prototypes_hash(self) -> str:
         samples = self.list_prototype_samples()
-        raw = json.dumps([(s["id"], s["common_name"], s["crop_name"]) for s in samples], separators=(",", ":"))
+        fps = self.list_fp_samples()
+        raw = json.dumps(
+            {
+                "pos": [(s["id"], s["common_name"], s["crop_name"]) for s in samples],
+                "fp": [(f["id"], f["crop_name"]) for f in fps],
+            },
+            separators=(",", ":"),
+        )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def get_sighting(self, sid: int) -> dict[str, Any] | None:

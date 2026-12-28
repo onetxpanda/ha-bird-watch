@@ -16,6 +16,19 @@ from .species import normalize_species_key
 log = logging.getLogger("bird_watch.birdnet")
 
 
+def _extract_source(row: dict[str, Any]) -> str:
+    for key in ("source", "Source", "source_name", "sourceName", "SourceName", "SourceDisplayName", "SourceNode"):
+        val = row.get(key)
+        if isinstance(val, dict):
+            for sub in ("displayName", "DisplayName", "name", "Name", "id", "ID"):
+                sv = str(val.get(sub) or "").strip()
+                if sv:
+                    return sv
+        elif isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
 class BirdNETBridge:
     """Syncs local BirdNET-Go species list and recent audio detections for two-way fusion."""
 
@@ -53,7 +66,7 @@ class BirdNETBridge:
                 async with sess.get(f"{self.birdnet_url}/api/v2/detections?limit=50") as r:
                     if r.status == 200:
                         data = await r.json()
-                        rows = data if isinstance(data, list) else (data.get("detections") or [])
+                        rows = data if isinstance(data, list) else (data.get("data") or data.get("detections") or [])
                         for row in rows:
                             self._ingest_api_detection(row)
 
@@ -69,7 +82,7 @@ class BirdNETBridge:
         if not common:
             return
         conf = float(row.get("confidence") or 0.0)
-        src = str(row.get("source") or row.get("source_name") or row.get("sourceName") or "").strip()
+        src = _extract_source(row)
         ext_id = str(row.get("id") or "")
         ts = time.time()
         dt_str = row.get("timestamp") or row.get("begin_time") or row.get("beginTime")
@@ -107,13 +120,7 @@ class BirdNETBridge:
         if not common:
             return
         conf = float(payload.get("Confidence") or payload.get("confidence") or 0.0)
-        src = str(
-            payload.get("Source")
-            or payload.get("source")
-            or payload.get("SourceName")
-            or payload.get("source_name")
-            or ""
-        ).strip()
+        src = _extract_source(payload)
         ts = time.time()
         begin = payload.get("BeginTime") or payload.get("Timestamp") or payload.get("timestamp")
         if isinstance(begin, str) and begin:

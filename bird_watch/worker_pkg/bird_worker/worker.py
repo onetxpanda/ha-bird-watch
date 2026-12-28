@@ -200,6 +200,7 @@ class BirdWatchWorker:
             r.raise_for_status()
             d = r.json()
             samples = d.get("samples") or []
+            fp_samples = d.get("fp_samples") or []
 
             def _fetch(crop_name: str) -> bytes | None:
                 try:
@@ -208,7 +209,7 @@ class BirdWatchWorker:
                 except Exception:
                     return None
 
-            self.classifier.update_prototypes(samples, _fetch)
+            self.classifier.update_prototypes(samples, _fetch, fp_samples=fp_samples)
             self.prototypes_hash = d.get("prototypes_hash") or ""
         except Exception as exc:
             log.warning("Failed to sync few-shot prototypes: %s", exc)
@@ -256,6 +257,7 @@ class BirdWatchWorker:
                 "config_hash": self.config_hash,
                 "prototype_species": self.classifier.prototype_species_count,
                 "prototype_crops": self.classifier.prototype_crops_count,
+                "fp_crops": self.classifier.fp_crops_count,
             },
         }
         try:
@@ -347,7 +349,16 @@ class BirdWatchWorker:
                                 zkey = det["zone_id"] or "porch"
                                 if zkey not in self.active_visits and (now_wall - self.zone_cooldown.get(zkey, 0.0)) < 25.0:
                                     continue
-                                top5 = self.classifier.classify_crop(det["crop_img"])
+                                top5, fp_sim = self.classifier.classify_crop(det["crop_img"])
+                                if fp_sim >= 0.86:
+                                    log.info(
+                                        "Rejected visual FP match in %s (yolo=%.2f, fp_sim=%.3f, top=%s)",
+                                        det["zone_name"],
+                                        det["conf"],
+                                        fp_sim,
+                                        top5[0]["common_name"] if top5 else "?",
+                                    )
+                                    continue
                                 visit = self.active_visits.get(zkey)
                                 if visit is None:
                                     visit = VisitAccumulator(det["zone_id"], det["zone_name"], now_wall)

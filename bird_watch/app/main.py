@@ -109,6 +109,7 @@ class BirdWatchApp:
         self._live_jpg: bytes | None = None
         self._live_jpg_preview: bytes | None = None
         self._live_jpg_ts: float = 0.0
+        self._live_last_viewed: float = 0.0
         self._live_lock = asyncio.Lock()
 
     def _retroactive_fuse_audio(self, audio_ts: float) -> None:
@@ -258,6 +259,7 @@ class BirdWatchApp:
                 proc = await asyncio.create_subprocess_exec(
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-rtsp_transport", "tcp", "-i", rtsp,
+                    "-vf", "format=yuvj420p", "-strict", "unofficial",
                     "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -270,14 +272,25 @@ class BirdWatchApp:
             return self._live_jpg
 
     async def _live_cache_loop(self) -> None:
+        # Grab one initial frame on startup, then only refresh while UI has viewed Nest Zones recently
+        fail_backoff = 60.0
         while True:
-            try:
-                await self._fetch_live_4k()
-            except Exception:
-                pass
-            await asyncio.sleep(60)
+            should_fetch = (self._live_jpg is None) or (time.time() - self._live_last_viewed < 300.0)
+            if should_fetch:
+                before = self._live_jpg_ts
+                try:
+                    await self._fetch_live_4k()
+                except Exception:
+                    pass
+                if self._live_jpg_ts == before:
+                    fail_backoff = min(300.0, fail_backoff * 1.5)
+                    await asyncio.sleep(fail_backoff)
+                    continue
+                fail_backoff = 60.0
+            await asyncio.sleep(60.0)
 
     async def _api_live_jpg(self, request: web.Request) -> web.Response:
+        self._live_last_viewed = time.time()
         fresh = request.query.get("fresh") == "1"
         preview = request.query.get("preview") == "1"
         cached = self._live_jpg_preview if preview else self._live_jpg
@@ -536,7 +549,14 @@ class BirdWatchApp:
     async def _w_prototypes(self, request: web.Request) -> web.Response:
         self._require_worker(request)
         samples = self.db.list_prototype_samples()
-        return web.json_response({"prototypes_hash": self.db.prototypes_hash(), "samples": samples})
+        fp_samples = self.db.list_fp_samples()
+        return web.json_response(
+            {
+                "prototypes_hash": self.db.prototypes_hash(),
+                "samples": samples,
+                "fp_samples": fp_samples,
+            }
+        )
 
     async def _w_crop_media(self, request: web.Request) -> web.Response:
         self._require_worker(request)

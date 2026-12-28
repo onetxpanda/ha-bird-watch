@@ -33,7 +33,9 @@ class BioCLIPClassifier:
         self._species_key: str = ""
         self._base_text_feats: torch.Tensor | None = None
         self._blended_feats: torch.Tensor | None = None
+        self._fp_feats: torch.Tensor | None = None
         self._proto_samples: list[dict[str, Any]] = []
+        self._fp_samples: list[dict[str, Any]] = []
         self._proto_cache_dir = proto_cache_dir
         if self._proto_cache_dir:
             self._proto_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -41,6 +43,7 @@ class BioCLIPClassifier:
         self._crop_embed_cache: dict[str, torch.Tensor] = {}
         self.prototype_species_count = 0
         self.prototype_crops_count = 0
+        self.fp_crops_count = 0
 
     def to(self, device: str) -> None:
         if device == self._device:
@@ -51,6 +54,8 @@ class BioCLIPClassifier:
                 self._base_text_feats = self._base_text_feats.to(device)
             if self._blended_feats is not None:
                 self._blended_feats = self._blended_feats.to(device)
+            if self._fp_feats is not None:
+                self._fp_feats = self._fp_feats.to(device)
             self._device = device
         except Exception as exc:
             log.warning("BioCLIP-2 move to %s failed: %s", device, exc)
@@ -59,6 +64,8 @@ class BioCLIPClassifier:
                 self._base_text_feats = self._base_text_feats.to("cpu")
             if self._blended_feats is not None:
                 self._blended_feats = self._blended_feats.to("cpu")
+            if self._fp_feats is not None:
+                self._fp_feats = self._fp_feats.to("cpu")
             self._device = "cpu"
 
     def release_gpu(self) -> None:
@@ -108,16 +115,18 @@ class BioCLIPClassifier:
         self,
         samples: list[dict[str, Any]],
         fetch_crop: Callable[[str], bytes | None],
+        fp_samples: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Download any uncached confirmed/relabeled crops, encode them, and blend visual centroids."""
+        """Download uncached verified + false-positive crops, encode them, and rebuild prototypes."""
         self._proto_samples = samples
-        active_names = {s["crop_name"] for s in samples if s.get("crop_name")}
-        # Drop evicted embeddings from RAM cache
+        self._fp_samples = fp_samples or []
+        all_entries = list(self._proto_samples) + list(self._fp_samples)
+        active_names = {s["crop_name"] for s in all_entries if s.get("crop_name")}
         for stale in list(self._crop_embed_cache.keys()):
             if stale not in active_names:
                 self._crop_embed_cache.pop(stale, None)
 
-        for s in samples:
+        for s in all_entries:
             cname = s.get("crop_name") or ""
             if not cname or cname in self._crop_embed_cache:
                 continue
@@ -140,6 +149,19 @@ class BioCLIPClassifier:
                 self._crop_embed_cache[cname] = self._encode_image_cpu(img)
             except Exception as exc:
                 log.warning("Failed to encode prototype crop %s: %s", cname, exc)
+
+        fp_embs = [
+            self._crop_embed_cache[s["crop_name"]]
+            for s in self._fp_samples
+            if s.get("crop_name") in self._crop_embed_cache
+        ]
+        if fp_embs:
+            self._fp_feats = torch.stack(fp_embs, dim=0).to(self._device)
+            self.fp_crops_count = len(fp_embs)
+            log.info("Loaded %d visual false-positive rejection prototypes", self.fp_crops_count)
+        else:
+            self._fp_feats = None
+            self.fp_crops_count = 0
 
         self._rebuild_blended_feats()
 
@@ -190,11 +212,11 @@ class BioCLIPClassifier:
                 crops_used,
             )
 
-    def classify_crop(self, crop_img: Image.Image) -> list[dict[str, Any]]:
-        """Return top-5 species probabilities using blended text + visual prototypes."""
+    def classify_crop(self, crop_img: Image.Image) -> tuple[list[dict[str, Any]], float]:
+        """Return (top-5 species probabilities, max_fp_visual_similarity)."""
         feats = self._blended_feats if self._blended_feats is not None else self._base_text_feats
         if feats is None or not self._species:
-            return [{"common_name": "Unknown Bird", "scientific_name": "", "score": 1.0}]
+            return [{"common_name": "Unknown Bird", "scientific_name": "", "score": 1.0}], 0.0
 
         inp = self.preprocess(crop_img.convert("RGB")).unsqueeze(0).to(self._device)
         with torch.no_grad():
@@ -204,6 +226,9 @@ class BioCLIPClassifier:
             else:
                 img_f = self.model.encode_image(inp)
             img_f = F.normalize(img_f.float(), dim=-1)
+            fp_sim = 0.0
+            if self._fp_feats is not None and self._fp_feats.shape[0] > 0:
+                fp_sim = float((img_f @ self._fp_feats.T).max().item())
             logits = 100.0 * (img_f @ feats.T)
             probs = logits.softmax(dim=-1)[0].detach().cpu().tolist()
 
@@ -216,4 +241,4 @@ class BioCLIPClassifier:
             for i in range(len(self._species))
         ]
         scored.sort(key=lambda x: -x["score"])
-        return scored[:5]
+        return scored[:5], round(fp_sim, 4)

@@ -591,7 +591,7 @@ function renderWorkers(workers) {
       <td><span class="pill ${w.online?'ok':'warn'}">${w.online?'Online':'Offline'}</span></td>
       <td>${w.device || '—'}<div style="font-size:11px;color:var(--muted)">${st.arbiter_state || ''}</div></td>
       <td>v${w.code_version || '?'}</td>
-      <td>${st.frames_checked ?? 0} checked · ${st.corrupt_skipped ?? 0} skipped · ${st.visits_uploaded ?? 0} visits${st.prototype_crops ? `<div style="font-size:11px;color:#86efac">Few-shot: ${st.prototype_species} spp / ${st.prototype_crops} crops</div>` : ''}</td>
+      <td>${st.frames_checked ?? 0} checked · ${st.corrupt_skipped ?? 0} skipped · ${st.visits_uploaded ?? 0} visits${(st.prototype_crops || st.fp_crops) ? `<div style="font-size:11px;color:#86efac">Learned: ${st.prototype_species ?? 0} spp (${st.prototype_crops ?? 0} crops)${st.fp_crops ? ` · ${st.fp_crops} FP guards` : ''}</div>` : ''}</td>
       <td><button class="btn sm danger" data-wdel="${w.id}">Remove</button></td>
     </tr>`;
   }).join('') || '<tr><td colspan="6" style="color:var(--muted)">No workers paired yet. Click "Generate Install Command" above.</td></tr>';
