@@ -137,7 +137,13 @@
   .modal-icon-btn.active{background:rgba(14,165,233,.18);border-color:rgba(56,189,248,.65);color:#fff}
   .modal-close{color:var(--text)}
   .media-stage{background:#000}
-  .media-stage img,.media-stage video{width:100%;max-height:56vh;object-fit:contain;display:block;background:#000}
+  .media-stage img,.media-stage video{width:100%;max-height:56vh;object-fit:contain;display:block;background:#000;cursor:pointer}
+  .vid-bar{display:none;align-items:center;gap:8px;padding:6px 12px;background:#060a10;border-top:1px solid var(--border-soft);border-bottom:1px solid var(--border-soft)}
+  .vid-bar.show{display:flex}
+  .vid-btn{width:28px;height:28px;border-radius:7px;border:0;background:transparent;color:#cbd5e1;display:grid;place-items:center;cursor:pointer;padding:0;flex:0 0 auto;-webkit-tap-highlight-color:transparent}
+  .vid-btn:hover{background:rgba(255,255,255,.08);color:#fff}
+  .vid-seek{flex:1;min-width:60px;height:4px;accent-color:var(--accent);cursor:pointer;margin:0}
+  .vid-time{font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;flex:0 0 auto}
   .modal-body{padding:11px 14px 14px;display:flex;flex-direction:column;gap:10px}
   .media-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:3px;gap:3px}
   .media-seg button{padding:6px 8px;border-radius:7px;border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -270,7 +276,7 @@
             <button class="sg-row" data-sec="system">
               <span class="sg-ico ico-slate">⚙</span>
               <span class="sg-label">Status &amp; Export</span>
-              <span class="sg-val" id="valVersion">v0.2.10</span>
+              <span class="sg-val" id="valVersion">v0.2.11</span>
               <span class="sg-chev">›</span>
             </button>
           </div>
@@ -392,7 +398,7 @@
         <!-- SYSTEM & EXPORT -->
         <div class="detail-section" id="sec-system">
           <div class="sg-card">
-            <div class="kv-row"><span>Version</span><span class="pill" id="verBadge">v0.2.10</span></div>
+            <div class="kv-row"><span>Version</span><span class="pill" id="verBadge">v0.2.11</span></div>
             <div class="kv-row"><span>GPU Worker</span><span class="pill" id="pillWorker">checking...</span></div>
             <div class="kv-row"><span>BirdNET-Go</span><span class="pill" id="pillBirdnet">...</span></div>
             <div class="kv-row"><span>MQTT Bridge</span><span class="pill" id="pillMqtt">...</span></div>
@@ -435,6 +441,15 @@
       </div>
     </div>
     <div class="media-stage" id="mMediaStage"></div>
+    <div class="vid-bar" id="mVidBar">
+      <button class="vid-btn" id="mVidPlay" type="button" title="Play / Pause" aria-label="Play or pause"></button>
+      <input class="vid-seek" id="mVidSeek" type="range" min="0" max="1000" value="0" aria-label="Seek video"/>
+      <span class="vid-time" id="mVidTime">0:00 / 0:00</span>
+      <button class="vid-btn" id="mVidMute" type="button" title="Mute / Unmute" aria-label="Mute or unmute"></button>
+      <button class="vid-btn" id="mVidFs" type="button" title="Fullscreen" aria-label="Fullscreen">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+      </button>
+    </div>
     <div class="modal-body">
       <div class="media-seg" id="mMediaTabs"></div>
 

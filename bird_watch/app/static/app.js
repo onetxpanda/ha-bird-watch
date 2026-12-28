@@ -327,13 +327,82 @@ function resetDeleteArm() {
   $('mDelete').textContent = 'Delete';
 }
 
+const ICO_PLAY = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+const ICO_PAUSE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`;
+const ICO_MUTED = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+const ICO_SOUND = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+
+function fmtVidSec(sec) {
+  if (!isFinite(sec) || sec < 0) return '0:00';
+  const s = Math.floor(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+let activeVideo = null;
+let seekingVid = false;
+
+function detachVideo() {
+  if (activeVideo) {
+    try { activeVideo.pause(); activeVideo.removeAttribute('src'); activeVideo.load(); } catch {}
+    activeVideo = null;
+  }
+  $('mVidBar').classList.remove('show');
+}
+
+function bindVideoBar(v) {
+  activeVideo = v;
+  const bar = $('mVidBar');
+  const playBtn = $('mVidPlay');
+  const muteBtn = $('mVidMute');
+  const seek = $('mVidSeek');
+  const timeEl = $('mVidTime');
+  bar.classList.add('show');
+
+  const syncPlay = () => { playBtn.innerHTML = v.paused ? ICO_PLAY : ICO_PAUSE; };
+  const syncMute = () => { muteBtn.innerHTML = v.muted ? ICO_MUTED : ICO_SOUND; };
+  const syncTime = () => {
+    const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const cur = isFinite(v.currentTime) ? v.currentTime : 0;
+    timeEl.textContent = `${fmtVidSec(cur)} / ${fmtVidSec(dur)}`;
+    if (!seekingVid && dur > 0) seek.value = String(Math.round((cur / dur) * 1000));
+  };
+
+  syncPlay();
+  syncMute();
+  seek.value = '0';
+  timeEl.textContent = '0:00 / 0:00';
+
+  v.addEventListener('play', syncPlay);
+  v.addEventListener('pause', syncPlay);
+  v.addEventListener('volumechange', syncMute);
+  v.addEventListener('loadedmetadata', syncTime);
+  v.addEventListener('timeupdate', syncTime);
+  v.onclick = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
+
+  playBtn.onclick = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
+  muteBtn.onclick = () => { v.muted = !v.muted; syncMute(); };
+  seek.oninput = () => {
+    seekingVid = true;
+    if (isFinite(v.duration) && v.duration > 0) v.currentTime = (Number(seek.value) / 1000) * v.duration;
+    syncTime();
+  };
+  seek.onchange = () => { seekingVid = false; };
+  $('mVidFs').onclick = () => {
+    if (v.requestFullscreen) v.requestFullscreen().catch(() => {});
+    else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+  };
+  v.play().catch(() => {});
+}
+
 function showModalMedia(s, mode) {
   const stage = $('mMediaStage');
+  detachVideo();
   $('mMediaTabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mm === mode));
-  if (mode === 'clip_crop' && s.clip_crop_path) {
-    stage.innerHTML = `<video src="media/${s.clip_crop_path}" controls autoplay loop muted playsinline></video>`;
-  } else if (mode === 'clip' && s.clip_path) {
-    stage.innerHTML = `<video src="media/${s.clip_path}" controls autoplay loop muted playsinline></video>`;
+  if ((mode === 'clip_crop' && s.clip_crop_path) || (mode === 'clip' && s.clip_path)) {
+    const src = mode === 'clip_crop' ? s.clip_crop_path : s.clip_path;
+    stage.innerHTML = `<video src="media/${src}" autoplay loop muted playsinline webkit-playsinline preload="auto"></video>`;
+    const v = stage.querySelector('video');
+    if (v) bindVideoBar(v);
   } else if (s.crop_path) {
     stage.innerHTML = `<img src="media/${s.crop_path}" decoding="async"/>`;
   } else {
@@ -387,6 +456,7 @@ function openModal(sid) {
 
 function closeModal() {
   resetDeleteArm();
+  detachVideo();
   $('detailModal').classList.remove('open');
   $('mMediaStage').innerHTML = '';
 }
