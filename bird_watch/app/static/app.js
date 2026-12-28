@@ -101,7 +101,12 @@ async function loadSightings() {
 
   const grid = $('sightingGrid');
   if (!state.sightings.length) {
-    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">No bird sightings recorded yet. Once the GPU worker is running, nest visits will appear here automatically.</div>';
+    const filtered = Boolean($('fZone').value || $('fSpecies').value);
+    const hasWorker = (state.overview?.workers || []).some(w => w.online);
+    const msg = filtered
+      ? 'No sightings match the current filters.'
+      : (hasWorker ? 'No sightings yet.' : 'No sightings yet — no worker connected.');
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${msg}</div>`;
     return;
   }
   grid.innerHTML = state.sightings.map(s => {
