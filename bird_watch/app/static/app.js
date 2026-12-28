@@ -1,3 +1,12 @@
+const SECTION_TITLES = {
+  zones: 'Nest Zones',
+  worker: 'GPU Worker',
+  species_stats: 'Species Stats',
+  checklist: 'Local Checklist',
+  audio: 'BirdNET-Go Audio',
+  system: 'Status & Export',
+};
+
 const state = {
   overview: null,
   sightings: [],
@@ -5,6 +14,8 @@ const state = {
   species: [],
   speciesLoaded: false,
   activeTab: 'sightings',
+  settingsSection: 'zones',
+  settingsDetailOpen: false,
   activeSighting: null,
   selectedZone: -1,
   dragOp: null,
@@ -19,6 +30,12 @@ const state = {
 const $ = id => document.getElementById(id);
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) : '—';
 const fmtTimeFull = ts => ts ? new Date(ts * 1000).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit' }) : '—';
+const fmtHour = h => {
+  if (h === null || h === undefined) return '—';
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12} ${ampm}`;
+};
 const pct = v => `${Math.round((Number(v) || 0) * 100)}%`;
 
 function showErr(msg) {
@@ -55,34 +72,103 @@ function updateFilterBadge() {
 }
 
 $('btnFilterToggle').onclick = () => {
-  $('statusDrawer').classList.remove('open');
   $('filterDrawer').classList.toggle('open');
   updateFilterBadge();
 };
-$('statusDot').onclick = () => {
-  $('filterDrawer').classList.remove('open');
-  $('statusDrawer').classList.toggle('open');
-  updateFilterBadge();
-};
 
-// Tabs
-document.querySelectorAll('.tab').forEach(btn => {
+function syncChrome() {
+  const inSettings = state.activeTab === 'settings';
+  const mobileDrill = inSettings && state.settingsDetailOpen;
+  document.body.classList.toggle('mobile-drill', mobileDrill);
+  $('settingsShell').classList.toggle('detail-open', state.settingsDetailOpen);
+  $('topTitle').textContent = mobileDrill ? SECTION_TITLES[state.settingsSection] : 'Bird Watch';
+  $('btnFilterToggle').style.display = state.activeTab === 'sightings' ? '' : 'none';
+  if (state.activeTab !== 'sightings') $('filterDrawer').classList.remove('open');
+
+  // Mobile drill-down contextual Save button in top bar for Zones
+  const mActs = $('mobileHeaderActions');
+  if (mobileDrill && state.settingsSection === 'zones') {
+    mActs.style.display = 'inline-flex';
+    mActs.innerHTML = `<button class="btn primary sm" id="mTopSaveZones">Save</button>`;
+    $('mTopSaveZones').onclick = () => $('btnSaveZones').click();
+  } else {
+    mActs.style.display = 'none';
+    mActs.innerHTML = '';
+  }
+}
+
+function openSettingsSection(sec, pushMobile = true) {
+  state.settingsSection = sec;
+  if (pushMobile) state.settingsDetailOpen = true;
+  document.querySelectorAll('.sg-row').forEach(r => r.classList.toggle('active', r.dataset.sec === sec));
+  document.querySelectorAll('.detail-section').forEach(s => s.classList.toggle('active', s.id === 'sec-' + sec));
+  $('detailTitle').textContent = SECTION_TITLES[sec] || sec;
+  syncChrome();
+  if (sec === 'zones') {
+    loadLiveFrame(false);
+    setTimeout(() => drawZones(), 60);
+  }
+  if (sec === 'species_stats' || sec === 'checklist') loadSpecies().catch(e => showErr(e.message));
+  if (sec === 'audio') loadAudio().catch(e => showErr(e.message));
+  if (sec === 'worker' || sec === 'system') loadOverview().catch(e => showErr(e.message));
+}
+
+// Main Tabs (Sightings / Settings)
+document.querySelectorAll('.nav-tab').forEach(btn => {
   btn.onclick = () => {
     state.activeTab = btn.dataset.tab;
-    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
+    if (state.activeTab === 'settings') state.settingsDetailOpen = false;
+    document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b === btn));
     document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'tab-' + btn.dataset.tab));
-    $('btnFilterToggle').style.display = state.activeTab === 'sightings' ? '' : 'none';
-    if (state.activeTab !== 'sightings') $('filterDrawer').classList.remove('open');
-    if (btn.dataset.tab === 'zones') loadLiveFrame(false);
-    if (btn.dataset.tab === 'species') { loadSpecies().catch(e => showErr(e.message)); loadAudio().catch(() => {}); }
-    if (btn.dataset.tab === 'worker') loadOverview().catch(e => showErr(e.message));
+    syncChrome();
+    if (state.activeTab === 'settings') {
+      // On desktop (>=768), ensure the currently selected section has loaded data
+      if (window.innerWidth >= 768) openSettingsSection(state.settingsSection, false);
+    }
   };
 });
+
+document.querySelectorAll('.sg-row').forEach(row => {
+  row.onclick = () => openSettingsSection(row.dataset.sec, true);
+});
+
+$('btnMobileBack').onclick = () => {
+  state.settingsDetailOpen = false;
+  syncChrome();
+};
+
+function renderTodWidget(st) {
+  const counts = st?.hourly_counts || new Array(24).fill(0);
+  const maxC = Math.max(1, ...counts);
+  const nowH = new Date().getHours();
+  const peakH = st?.peak_hour;
+  const startH = st?.active_start_hour;
+  const endH = st?.active_end_hour;
+
+  if (peakH !== null && peakH !== undefined && st?.total_sightings > 0) {
+    const span = startH === endH ? `${fmtHour(startH)}` : `${fmtHour(startH)}–${fmtHour(endH)}`;
+    $('todTitle').innerHTML = `Active <b>${span}</b> · Peak <b>${fmtHour(peakH)}</b>`;
+  } else {
+    $('todTitle').textContent = 'Bird Activity by Hour';
+  }
+  const td = st?.today_sightings ?? 0;
+  const tot = st?.total_sightings ?? 0;
+  $('todCounts').innerHTML = `<b>${td}</b> today · <b>${tot}</b> total`;
+
+  $('todBars').innerHTML = counts.map((c, h) => {
+    const pctH = c > 0 ? Math.max(18, Math.round((c / maxC) * 100)) : 8;
+    const cls = ['tod-bar'];
+    if (c > 0) cls.push(h === peakH ? 'peak' : 'has');
+    if (h === nowH) cls.push('now');
+    return `<div class="tod-bar-col" title="${fmtHour(h)}: ${c} visit${c === 1 ? '' : 's'}"><div class="${cls.join(' ')}" style="height:${pctH}%"></div></div>`;
+  }).join('');
+}
 
 async function loadOverview() {
   const ov = await api('api/overview');
   state.overview = ov;
   $('verBadge').textContent = 'v' + ov.version;
+  $('valVersion').textContent = 'v' + ov.version;
 
   const onlineW = (ov.workers || []).filter(w => w.online);
   const wOk = onlineW.length > 0;
@@ -90,31 +176,30 @@ async function loadOverview() {
   const mqOk = Boolean(ov.mqtt?.connected);
 
   const pw = $('pillWorker');
-  pw.textContent = wOk ? `Worker: ${onlineW[0].device || 'online'}` : 'Worker: offline';
+  pw.textContent = wOk ? `${onlineW[0].device || 'online'}` : 'offline';
   pw.className = wOk ? 'pill ok' : 'pill warn';
+  $('valWorker').textContent = wOk ? (onlineW[0].device || 'online') : 'offline';
 
   const pb = $('pillBirdnet');
-  pb.textContent = bnOk ? `BirdNET-Go: ${ov.birdnet?.species_synced || 0} spp` : 'BirdNET-Go: error';
+  pb.textContent = bnOk ? `${ov.birdnet?.species_synced || 0} spp` : 'error';
   pb.className = bnOk ? 'pill ok' : 'pill warn';
+  $('valAudio').textContent = bnOk ? `${ov.birdnet?.species_synced || 0} spp` : 'error';
 
   const pm = $('pillMqtt');
-  pm.textContent = mqOk ? 'MQTT: connected' : 'MQTT: offline';
+  pm.textContent = mqOk ? 'connected' : 'offline';
   pm.className = mqOk ? 'pill ok' : 'pill warn';
 
   const dot = $('statusDot');
   dot.className = (wOk && bnOk && mqOk) ? 'status-dot ok' : 'status-dot warn';
-  dot.title = `${pw.textContent} · ${pb.textContent} · ${pm.textContent}`;
-
-  $('workerStatusLine').textContent = `v${ov.version} · ${pw.textContent} · ${pb.textContent} · ${pm.textContent}`;
+  dot.title = `Worker: ${pw.textContent} · BirdNET-Go: ${pb.textContent} · MQTT: ${pm.textContent}`;
 
   const st = ov.stats || {};
-  const statsSig = JSON.stringify([st.today_sightings, st.unique_species_today, st.total_sightings, st.audio_confirmed_total]);
+  const statsSig = JSON.stringify([st.today_sightings, st.total_sightings, st.audio_confirmed_total, st.unique_species, st.hourly_counts]);
   if (statsSig !== state.sigStats) {
     state.sigStats = statsSig;
-    const t = st.today_sightings ?? 0;
-    const sp = st.unique_species_today ?? 0;
-    $('statSummary').innerHTML = `<b>${t}</b> today · <b>${sp}</b> ${sp === 1 ? 'species' : 'species'}`;
+    renderTodWidget(st);
     $('pillTotals').textContent = `${st.total_sightings ?? 0} total · ${st.audio_confirmed_total ?? 0} audio`;
+    $('valSpeciesStats').textContent = `${st.unique_species ?? 0} spp`;
   }
 
   const wSig = JSON.stringify(ov.workers || []);
@@ -128,9 +213,11 @@ async function loadOverview() {
     if (zSig !== state.sigZones) {
       state.sigZones = zSig;
       state.zones = ov.zones || [];
+      const nests = state.zones.filter(z => z.kind === 'nest' && z.enabled !== false).length;
+      $('valZones').textContent = `${nests} nests`;
       renderZoneFilter();
       renderZoneList();
-      if (state.activeTab === 'zones') drawZones();
+      if (state.activeTab === 'settings' && state.settingsSection === 'zones') drawZones();
     }
   }
 }
@@ -181,8 +268,7 @@ async function loadSightings(force = false) {
             <span class="badge">${s.zone_name || 'Porch'}</span>
             <span style="display:flex;gap:4px">
               ${s.audio_confirmed ? `<span class="badge audio">Audio ✓</span>` : ''}
-              ${s.manual_species ? `<span class="badge manual">Relabeled</span>` : (s.verified ? `<span class="badge manual">Verified ✓</span>` : '')}
-              ${s.clip_path ? `<span class="badge">▶ Clip</span>` : ''}
+              ${s.manual_species ? `<span class="badge manual">Relabeled</span>` : ''}
             </span>
           </div>
         </div>
@@ -588,7 +674,9 @@ async function loadSpecies() {
   const [sp, st] = await Promise.all([api('api/species'), api('api/stats')]);
   state.species = sp.species || [];
   state.speciesLoaded = true;
-  $('chkCount').textContent = state.species.filter(s => s.enabled).length + ' / ' + state.species.length;
+  const enCnt = state.species.filter(s => s.enabled).length;
+  $('chkCount').textContent = `${enCnt} / ${state.species.length}`;
+  $('valChecklist').textContent = `${enCnt} spp`;
   $('speciesDatalist').innerHTML = state.species.map(s => `<option value="${s.common_name}">`).join('');
 
   $('speciesStatsBody').innerHTML = (st.species_breakdown || []).map(r => `
@@ -610,7 +698,9 @@ async function loadSpecies() {
       try {
         state.species[c.dataset.spen].enabled = c.checked;
         await api('api/species', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ species: state.species }) });
-        $('chkCount').textContent = state.species.filter(s => s.enabled).length + ' / ' + state.species.length;
+        const en = state.species.filter(s => s.enabled).length;
+        $('chkCount').textContent = `${en} / ${state.species.length}`;
+        $('valChecklist').textContent = `${en} spp`;
       } catch (e) { showErr(e.message); }
     };
   });
@@ -680,7 +770,9 @@ $('btnRefreshWorkers').onclick = () => loadOverview().catch(e => showErr(e.messa
 $('fZone').onchange = () => loadSightings(true).catch(e => showErr(e.message));
 $('fSpecies').onchange = () => loadSightings(true).catch(e => showErr(e.message));
 $('fShowFp').onchange = () => loadSightings(true).catch(e => showErr(e.message));
-window.addEventListener('resize', () => { if (state.activeTab === 'zones') drawZones(); });
+window.addEventListener('resize', () => {
+  if (state.activeTab === 'settings' && state.settingsSection === 'zones') drawZones();
+});
 
 async function loadAll(force = false) {
   if (state.busyPoll) return;
@@ -698,6 +790,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) loadAll(false);
 });
 
+syncChrome();
 loadAll(true);
 setInterval(() => {
   if (!document.hidden) loadAll(false);

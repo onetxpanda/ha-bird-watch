@@ -3,150 +3,172 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
-<meta name="theme-color" content="#0b1017"/>
+<meta name="theme-color" content="#0d131d"/>
 <title>Bird Watch</title>
 <style>
   :root {
     color-scheme: dark;
-    --bg:#0b1017; --panel:#121925; --panel2:#182233; --border:#243247;
-    --text:#edf2fa; --muted:#8fa2be; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444;
+    --bg:#090d14; --surface:#0d131d; --card:#101722; --card2:#162030; --border:rgba(30,41,59,.9);
+    --border-soft:rgba(30,41,59,.65); --text:#f1f5f9; --muted:#94a3b8; --dim:#64748b;
+    --accent:#38bdf8; --accent-btn:#0284c7; --ok:#22c55e; --warn:#f59e0b; --danger:#f43f5e;
   }
   *{box-sizing:border-box}
   html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13.5px;overflow-x:hidden;-webkit-text-size-adjust:100%}
 
-  /* Compact top bar: 1 row on desktop, 2 tight rows (~86px total) on mobile */
-  .topbar{background:var(--panel);border-bottom:1px solid var(--border);padding:8px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-  .brand-row{display:flex;align-items:center;gap:8px;min-width:0}
-  .brand-row h1{margin:0;font-size:16px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
-  .stat-inline{font-size:12px;color:var(--muted);white-space:nowrap}
-  .stat-inline b{color:var(--text);font-weight:600}
-  .status-dot{width:9px;height:9px;border-radius:99px;background:var(--muted);flex:0 0 auto;border:0;padding:0;cursor:pointer;position:relative}
+  /* Unified single-row top bar (MeshCore style, ~48px tall on mobile & desktop) */
+  .topbar{background:var(--surface);border-bottom:1px solid var(--border);height:50px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .top-left{display:flex;align-items:center;gap:8px;min-width:0}
+  .app-icon{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#0ea5e9,#06b6d4);display:grid;place-items:center;color:#fff;flex:0 0 auto}
+  .top-title{margin:0;font-size:15px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .back-btn{display:none;align-items:center;gap:3px;height:34px;padding:0 10px 0 6px;border-radius:10px;border:1px solid rgba(51,65,85,.85);background:rgba(30,41,59,.8);color:#7dd3fc;font-size:12.5px;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .status-dot{width:8px;height:8px;border-radius:99px;background:var(--dim);flex:0 0 auto}
   .status-dot.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.18)}
-  .status-dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(245,158,11,.22)}
-  .nav-row{display:flex;align-items:center;gap:4px;margin-left:auto}
-  .tab{padding:6px 11px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--muted);font-weight:600;cursor:pointer;font-size:13px;white-space:nowrap;-webkit-tap-highlight-color:transparent}
-  .tab:hover{color:var(--text)}
-  .tab.active{background:var(--panel2);border-color:var(--border);color:var(--text)}
-  .icon-btn{padding:6px 9px;border-radius:7px;border:1px solid var(--border);background:var(--panel2);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;-webkit-tap-highlight-color:transparent}
-  .icon-btn:hover,.icon-btn.active{color:var(--text);border-color:var(--accent)}
+  .status-dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(245,158,11,.2)}
+  .top-right{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+  .seg-nav{display:inline-flex;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:2px;gap:2px}
+  .nav-tab{padding:5px 11px;border-radius:8px;border:0;background:transparent;color:var(--muted);font-weight:600;font-size:12.5px;cursor:pointer;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .nav-tab.active{background:rgba(14,165,233,.18);color:#fff}
+  .icon-btn{height:32px;padding:0 10px;border-radius:9px;border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .icon-btn:hover,.icon-btn.active{color:#fff;border-color:var(--accent)}
 
-  /* Collapsible status / filter drawers */
-  .drawer{display:none;background:var(--panel);border-bottom:1px solid var(--border);padding:10px 14px}
+  /* Collapsible Filter Drawer */
+  .drawer{display:none;background:var(--surface);border-bottom:1px solid var(--border);padding:9px 12px}
   .drawer.open{display:block}
-  .drawer-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:1360px;margin:0 auto}
+  .drawer-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:1280px;margin:0 auto}
 
-  main{max-width:1360px;margin:0 auto;padding:12px 14px calc(24px + env(safe-area-inset-bottom,0px))}
-  .err-banner{display:none;margin-bottom:10px;padding:9px 12px;border-radius:9px;border:1px solid rgba(239,68,68,.45);background:rgba(127,29,29,.28);color:#fecaca;font-size:12.5px;align-items:center;justify-content:space-between;gap:10px}
+  main{max-width:1280px;margin:0 auto;padding:10px 12px calc(24px + env(safe-area-inset-bottom,0px))}
+  .err-banner{display:none;margin-bottom:10px;padding:9px 12px;border-radius:10px;border:1px solid rgba(244,63,94,.45);background:rgba(136,19,55,.28);color:#fecdd3;font-size:12.5px;align-items:center;justify-content:space-between;gap:10px}
   .err-banner.show{display:flex}
   .view{display:none}.view.active{display:block}
 
-  .pill{font-size:11.5px;padding:3px 9px;border-radius:99px;border:1px solid var(--border);background:var(--panel2);color:var(--muted);white-space:nowrap}
-  .pill.ok{border-color:rgba(34,197,94,.45);color:#86efac;background:rgba(34,197,94,.12)}
-  .pill.warn{border-color:rgba(245,158,11,.45);color:#fcd34d;background:rgba(245,158,11,.12)}
+  /* Narrow Time-of-Day Activity Widget right above detections */
+  .tod-widget{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px 11px 6px;margin-bottom:10px}
+  .tod-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:11.5px;color:var(--muted)}
+  .tod-head b{color:var(--text);font-weight:600}
+  .tod-bars{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px;height:26px;align-items:end}
+  .tod-bar-col{height:100%;display:flex;align-items:flex-end;position:relative;cursor:default}
+  .tod-bar{width:100%;border-radius:2px 2px 1px 1px;background:rgba(148,163,184,.15);min-height:2px;transition:height .2s}
+  .tod-bar.has{background:rgba(56,189,248,.68)}
+  .tod-bar.peak{background:#34d399}
+  .tod-bar.now{box-shadow:0 0 0 1px rgba(248,250,252,.55)}
+  .tod-axis{display:flex;justify-content:space-between;margin-top:3px;font-size:10px;color:var(--dim);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 
-  select,input[type=text],input[type=number]{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 10px;font-size:13px;max-width:100%}
-  .btn{padding:7px 12px;border-radius:8px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;-webkit-tap-highlight-color:transparent}
-  .btn:hover{border-color:var(--accent);background:#1f2d45}
-  .btn.primary{background:var(--accent);border-color:var(--accent);color:#04121f}
-  .btn.danger{border-color:rgba(239,68,68,.5);color:#fca5a5}
-  .btn.sm{padding:5px 9px;font-size:12px;border-radius:6px}
-
-  /* Photo-first sightings grid */
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;min-width:0}
-  .card:hover{border-color:#3a5070}
-  .thumb-wrap{position:relative;aspect-ratio:16/10;background:#070a10;overflow:hidden}
+  /* Sightings Photo Grid */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:10px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;min-width:0}
+  .card:hover{border-color:rgba(56,189,248,.45)}
+  .thumb-wrap{position:relative;aspect-ratio:16/10;background:#05080f;overflow:hidden}
   .thumb-wrap img{width:100%;height:100%;object-fit:cover;display:block}
   .thumb-badges{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;pointer-events:none;flex-wrap:wrap}
-  .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(9,13,20,.88);border:1px solid rgba(255,255,255,.16);color:#fff}
+  .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(9,13,20,.88);border:1px solid rgba(255,255,255,.15);color:#fff}
   .badge.audio{background:rgba(34,197,94,.92);color:#031b0b;border-color:#4ade80}
   .badge.manual{background:rgba(56,189,248,.92);color:#041322;border-color:#7dd3fc}
-  .cbody{padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+  .cbody{padding:9px 11px;display:flex;flex-direction:column;gap:3px}
   .card-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-  .sp-name{font-size:15px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .conf-chip{font-size:12px;font-weight:700;color:var(--accent);flex:0 0 auto}
-  .meta{font-size:12px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .sp-name{font-size:14.5px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .conf-chip{font-size:12px;font-weight:700;color:var(--accent);flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .meta{font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:8px}
   .cfoot{display:flex;gap:6px;padding-top:6px}
 
-  /* Panels, zones, tables */
-  .panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px;min-width:0;max-width:100%}
+  /* MeshCore-style Settings Master / Detail */
+  .settings-shell{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:18px;max-width:1060px;margin:4px auto 0}
+  .settings-master{grid-column:span 4;display:flex;flex-direction:column;gap:18px}
+  .settings-detail{grid-column:span 8;min-width:0;display:flex;flex-direction:column;gap:12px}
+  .sg-title{margin:0 0 6px 8px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--dim)}
+  .sg-card{background:var(--card);border:1px solid var(--border);border-radius:16px;overflow:hidden}
+  .sg-row{width:100%;display:flex;align-items:center;gap:11px;padding:10px 13px;background:transparent;border:0;border-bottom:1px solid var(--border-soft);color:#e2e8f0;text-align:left;cursor:pointer;font-size:13.5px;font-weight:500;-webkit-tap-highlight-color:transparent}
+  .sg-row:last-child{border-bottom:0}
+  .sg-row:hover{background:rgba(30,41,59,.45)}
+  .sg-row.active{background:rgba(14,165,233,.13);color:#fff}
+  .sg-ico{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:0 0 auto;font-size:14px}
+  .ico-green{background:rgba(34,197,94,.16);color:#4ade80}
+  .ico-sky{background:rgba(14,165,233,.16);color:#38bdf8}
+  .ico-purple{background:rgba(168,85,247,.16);color:#c084fc}
+  .ico-amber{background:rgba(245,158,11,.16);color:#fbbf24}
+  .ico-slate{background:rgba(148,163,184,.16);color:#cbd5e1}
+  .sg-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sg-val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:var(--muted);max-width:115px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sg-chev{color:#475569;font-size:15px;line-height:1;flex:0 0 auto}
+  .detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .detail-head h2{margin:0;font-size:16px;font-weight:600;color:#fff}
+  .detail-section{display:none}.detail-section.active{display:flex;flex-direction:column;gap:12px}
+
+  /* Reusable controls */
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px;min-width:0;max-width:100%}
   .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
   .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .roi-layout{display:grid;grid-template-columns:1fr 310px;gap:12px}
-  @media(max-width:960px){.roi-layout{grid-template-columns:1fr}}
+  select,input[type=text],input[type=number]{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:9px;padding:7px 10px;font-size:13px;max-width:100%}
+  .btn{padding:7px 12px;border-radius:10px;border:1px solid rgba(51,65,85,.9);background:rgba(30,41,59,.85);color:#f1f5f9;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;-webkit-tap-highlight-color:transparent}
+  .btn:hover{border-color:var(--accent);background:#1e293b}
+  .btn.primary{background:var(--accent-btn);border-color:rgba(56,189,248,.65);color:#fff}
+  .btn.danger{background:rgba(244,63,94,.14);border-color:rgba(244,63,94,.4);color:#fda4af}
+  .btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}
+  .pill{font-size:11.5px;padding:3px 9px;border-radius:99px;border:1px solid var(--border);background:var(--card2);color:var(--muted);white-space:nowrap}
+  .pill.ok{border-color:rgba(34,197,94,.4);color:#86efac;background:rgba(34,197,94,.12)}
+  .pill.warn{border-color:rgba(245,158,11,.4);color:#fcd34d;background:rgba(245,158,11,.12)}
+
   .canvas-wrap{position:relative;background:#05080d;border-radius:10px;overflow:hidden;border:1px solid var(--border);user-select:none;-webkit-user-select:none;aspect-ratio:16/9}
   .canvas-wrap img{width:100%;height:100%;object-fit:contain;display:block}
   .canvas-wrap canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
-  .zone-item{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:7px;display:flex;flex-direction:column;gap:6px}
+  .zone-item{background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:7px;display:flex;flex-direction:column;gap:6px}
   .zone-head{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
   .table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
   table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--border);vertical-align:top}
-  th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap}
-  .two-col{display:grid;grid-template-columns:1.25fr 1fr;gap:12px}
-  @media(max-width:960px){.two-col{grid-template-columns:1fr}}
-  pre.cmd{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;overflow-x:auto;font-size:12px;color:#7dd3fc;margin:8px 0;max-width:100%}
-  .empty{text-align:center;padding:36px 18px;color:var(--muted);background:var(--panel);border:1px dashed var(--border);border-radius:12px}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--border-soft);vertical-align:top}
+  th{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap}
+  pre.cmd{background:#060910;border:1px solid var(--border);border-radius:10px;padding:10px;overflow-x:auto;font-size:12px;color:#7dd3fc;margin:8px 0;max-width:100%}
+  .empty{text-align:center;padding:36px 18px;color:var(--muted);background:var(--card);border:1px dashed var(--border);border-radius:14px}
+  .kv-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border-bottom:1px solid var(--border-soft);font-size:13px}
+  .kv-row:last-child{border-bottom:0}
 
-  /* Modal with media switcher (Clip / Close-up / Full) */
+  /* Modal */
   .modal-bg{position:fixed;inset:0;background:rgba(4,7,12,.88);display:none;align-items:center;justify-content:center;z-index:100;padding:10px}
   .modal-bg.open{display:flex}
-  .modal{background:var(--panel);border:1px solid var(--border);border-radius:12px;max-width:920px;width:100%;max-height:94vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:13px}
+  .modal{background:var(--card);border:1px solid var(--border);border-radius:14px;max-width:920px;width:100%;max-height:94vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:13px}
   .media-tabs{display:flex;gap:6px;margin-bottom:8px}
-  .media-stage{background:#000;border-radius:9px;overflow:hidden;border:1px solid var(--border);margin-bottom:10px}
+  .media-stage{background:#000;border-radius:10px;overflow:hidden;border:1px solid var(--border);margin-bottom:10px}
   .media-stage img,.media-stage video{width:100%;max-height:60vh;object-fit:contain;display:block;background:#000}
-  .top3{font-size:12px;color:#b8c7df;background:var(--panel2);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+  .top3{font-size:12px;color:#cbd5e1;background:var(--card2);border-radius:9px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
   .top3-row{display:flex;justify-content:space-between;gap:8px}
 
-  @media(max-width:720px){
-    .topbar{padding:7px 10px;gap:6px}
-    .brand-row{width:100%;justify-content:space-between}
-    .nav-row{width:100%;margin-left:0;justify-content:space-between}
-    .nav-tabs{display:flex;gap:2px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-    .nav-tabs::-webkit-scrollbar{display:none}
-    .tab{padding:6px 9px;font-size:12.5px}
-    main{padding:8px 8px calc(24px + env(safe-area-inset-bottom,0px))}
-    .grid{gap:10px}
+  @media(max-width:767px){
+    .topbar{padding:0 10px}
+    main{padding:8px 9px calc(24px + env(safe-area-inset-bottom,0px))}
+    .settings-shell{grid-template-columns:1fr;gap:0}
+    .settings-master{grid-column:auto}
+    .settings-detail{grid-column:auto}
+    .settings-shell.detail-open .settings-master{display:none}
+    .settings-shell:not(.detail-open) .settings-detail{display:none}
+    .detail-head{display:none}
+    body.mobile-drill .app-icon,body.mobile-drill .status-dot,body.mobile-drill .seg-nav{display:none}
+    body.mobile-drill .back-btn{display:inline-flex}
     select,input[type=text],input[type=number]{font-size:16px;padding:8px 10px}
-    .drawer{padding:9px 10px}
     .drawer select{flex:1 1 130px}
-    .panel{padding:10px}
     th,td{padding:7px 6px;font-size:12px}
   }
 </style>
 </head>
 <body>
 <header class="topbar">
-  <div class="brand-row">
-    <div style="display:flex;align-items:center;gap:8px;min-width:0">
-      <h1>Bird Watch</h1>
-      <button id="statusDot" class="status-dot" title="System status"></button>
+  <div class="top-left">
+    <button id="btnMobileBack" class="back-btn" type="button">‹ Back</button>
+    <div class="app-icon" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7h.01"/><path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/><path d="m20 7 2 .5-2 .5"/><path d="M10 18v3"/><path d="M14 17.75V21"/></svg>
     </div>
-    <span class="stat-inline" id="statSummary"></span>
+    <h1 class="top-title" id="topTitle">Bird Watch</h1>
+    <span id="statusDot" class="status-dot" title="System status"></span>
   </div>
-  <div class="nav-row">
-    <div class="nav-tabs">
-      <button class="tab active" data-tab="sightings">Sightings</button>
-      <button class="tab" data-tab="zones">Zones</button>
-      <button class="tab" data-tab="species">Species</button>
-      <button class="tab" data-tab="worker">Worker</button>
+  <div class="top-right">
+    <div id="mobileHeaderActions" style="display:none;gap:6px"></div>
+    <button class="icon-btn" id="btnFilterToggle" title="Filters">Filter</button>
+    <div class="seg-nav">
+      <button class="nav-tab active" data-tab="sightings">Sightings</button>
+      <button class="nav-tab" data-tab="settings">Settings</button>
     </div>
-    <button class="icon-btn" id="btnFilterToggle" title="Filters & Export">Filter</button>
   </div>
 </header>
 
-<!-- Status Popover Drawer (hidden by default) -->
-<div id="statusDrawer" class="drawer">
-  <div class="drawer-row">
-    <span class="pill" id="verBadge">v0.2.5</span>
-    <span class="pill" id="pillWorker">Worker: checking...</span>
-    <span class="pill" id="pillBirdnet">BirdNET-Go: ...</span>
-    <span class="pill" id="pillMqtt">MQTT: ...</span>
-    <span class="pill" id="pillTotals">0 total · 0 audio</span>
-  </div>
-</div>
-
-<!-- Filter & Export Drawer (hidden by default on Sightings) -->
+<!-- Collapsible Filter Drawer (Sightings only) -->
 <div id="filterDrawer" class="drawer">
   <div class="drawer-row">
     <select id="fZone"><option value="">All Zones</option></select>
@@ -154,11 +176,7 @@
     <label style="color:var(--muted);font-size:12.5px;display:inline-flex;gap:5px;align-items:center">
       <input type="checkbox" id="fShowFp"/> False positives
     </label>
-    <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap">
-      <button class="btn sm" id="btnRefresh">Refresh</button>
-      <a class="btn sm" href="api/export/csv" download>CSV</a>
-      <a class="btn sm" href="api/export/birdsong" target="_blank">Birdsong JSON</a>
-    </div>
+    <button class="btn sm" id="btnRefresh" style="margin-left:auto">Refresh</button>
   </div>
 </div>
 
@@ -168,114 +186,208 @@
     <button class="btn sm" id="btnRetryErr">Retry</button>
   </div>
 
-  <!-- SIGHTINGS TAB: First bird card starts immediately! -->
+  <!-- SIGHTINGS DASHBOARD -->
   <section id="tab-sightings" class="view active">
+    <div class="tod-widget" id="todWidget">
+      <div class="tod-head">
+        <span id="todTitle">Bird Activity by Hour</span>
+        <span id="todCounts"><b>0</b> today</span>
+      </div>
+      <div class="tod-bars" id="todBars"></div>
+      <div class="tod-axis"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>11p</span></div>
+    </div>
     <div id="sightingGrid" class="grid"></div>
   </section>
 
-  <!-- NEST ZONES TAB -->
-  <section id="tab-zones" class="view">
-    <div class="roi-layout">
-      <div class="panel">
-        <div class="toolbar">
-          <select id="drawKind">
-            <option value="nest">Draw Nest ROI (4K)</option>
-            <option value="exclude">Draw Exclude Zone</option>
-          </select>
-          <div class="filters">
-            <button class="btn sm" id="btnReloadLive">Reload</button>
-            <button class="btn primary sm" id="btnSaveZones">Save &amp; Push</button>
+  <!-- MESHCORE-STYLE SETTINGS TAB -->
+  <section id="tab-settings" class="view">
+    <div class="settings-shell" id="settingsShell">
+      <!-- Master Grouped List -->
+      <div class="settings-master">
+        <div>
+          <div class="sg-title">Camera &amp; Detection</div>
+          <div class="sg-card">
+            <button class="sg-row active" data-sec="zones">
+              <span class="sg-ico ico-green">⊞</span>
+              <span class="sg-label">Nest Zones</span>
+              <span class="sg-val" id="valZones">—</span>
+              <span class="sg-chev">›</span>
+            </button>
+            <button class="sg-row" data-sec="worker">
+              <span class="sg-ico ico-sky">⚡</span>
+              <span class="sg-label">GPU Worker</span>
+              <span class="sg-val" id="valWorker">—</span>
+              <span class="sg-chev">›</span>
+            </button>
           </div>
         </div>
-        <div class="canvas-wrap" id="roiWrap">
-          <img id="liveImg" alt="Live camera frame" decoding="async"/>
-          <canvas id="roiCanvas"></canvas>
-        </div>
-        <div id="zoneMsg" style="font-size:12px;color:var(--ok);margin-top:6px"></div>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:6px">
-          Tap a box to select, drag inside to move, drag handles to resize, or drag empty space to draw.
-        </div>
-      </div>
-      <div class="panel">
-        <div class="toolbar" style="margin-bottom:8px">
-          <div style="font-weight:700">Zones</div>
-        </div>
-        <div id="zoneList"></div>
-      </div>
-    </div>
-  </section>
 
-  <!-- SPECIES & AUDIO TAB -->
-  <section id="tab-species" class="view">
-    <div class="two-col">
-      <div class="panel">
-        <div class="toolbar">
-          <div style="font-weight:700">Visual Species</div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio</th><th>Learned</th><th>Best</th></tr></thead>
-            <tbody id="speciesStatsBody"></tbody>
-          </table>
-        </div>
-
-        <div class="toolbar" style="margin-top:16px">
-          <div style="font-weight:700">Local Checklist (<span id="chkCount">0</span>)</div>
-          <button class="btn sm" id="btnSyncBirdnet">Sync BirdNET-Go</button>
-        </div>
-        <div class="filters" style="margin-bottom:10px">
-          <input id="addCommon" type="text" placeholder="Common name" style="flex:1"/>
-          <input id="addSci" type="text" placeholder="Scientific (optional)" style="flex:1"/>
-          <button class="btn primary sm" id="btnAddSpecies">Add</button>
-        </div>
-        <div class="table-wrap" style="max-height:340px;overflow-y:auto">
-          <table>
-            <thead><tr><th>Use</th><th>Common Name</th><th>Scientific</th><th>Source</th><th>Audio</th></tr></thead>
-            <tbody id="checklistBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="toolbar">
-          <div style="font-weight:700">BirdNET-Go Audio (1h)</div>
-          <button class="btn sm" id="btnRefreshAudio">Refresh</button>
-        </div>
-        <div class="table-wrap" style="max-height:560px;overflow-y:auto">
-          <table>
-            <thead><tr><th>Time</th><th>Species</th><th>Conf</th><th>Mic</th></tr></thead>
-            <tbody id="audioBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- WORKER TAB -->
-  <section id="tab-worker" class="view">
-    <div class="panel" style="margin-bottom:12px">
-      <div class="toolbar">
         <div>
-          <div style="font-weight:700;font-size:14.5px">System &amp; GPU Worker</div>
-          <div style="font-size:12px;color:var(--muted)" id="workerStatusLine"></div>
+          <div class="sg-title">Species &amp; Audio</div>
+          <div class="sg-card">
+            <button class="sg-row" data-sec="species_stats">
+              <span class="sg-ico ico-green">★</span>
+              <span class="sg-label">Species Stats</span>
+              <span class="sg-val" id="valSpeciesStats">—</span>
+              <span class="sg-chev">›</span>
+            </button>
+            <button class="sg-row" data-sec="checklist">
+              <span class="sg-ico ico-purple">☰</span>
+              <span class="sg-label">Local Checklist</span>
+              <span class="sg-val" id="valChecklist">—</span>
+              <span class="sg-chev">›</span>
+            </button>
+            <button class="sg-row" data-sec="audio">
+              <span class="sg-ico ico-amber">♪</span>
+              <span class="sg-label">BirdNET-Go Audio</span>
+              <span class="sg-val" id="valAudio">—</span>
+              <span class="sg-chev">›</span>
+            </button>
+          </div>
         </div>
-        <button class="btn primary sm" id="btnPair">Pair Worker</button>
+
+        <div>
+          <div class="sg-title">System &amp; Data</div>
+          <div class="sg-card">
+            <button class="sg-row" data-sec="system">
+              <span class="sg-ico ico-slate">⚙</span>
+              <span class="sg-label">Status &amp; Export</span>
+              <span class="sg-val" id="valVersion">v0.2.6</span>
+              <span class="sg-chev">›</span>
+            </button>
+          </div>
+        </div>
       </div>
-      <div id="pairBox" style="display:none">
-        <pre class="cmd" id="pairCmd"></pre>
-        <div style="font-size:11.5px;color:var(--muted)">Code expires in 15 minutes.</div>
-      </div>
-    </div>
-    <div class="panel">
-      <div class="toolbar">
-        <div style="font-weight:700">Paired Workers</div>
-        <button class="btn sm" id="btnRefreshWorkers">Refresh</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Name</th><th>Status</th><th>Device</th><th>Ver</th><th>Activity / Learned</th><th></th></tr></thead>
-          <tbody id="workerBody"></tbody>
-        </table>
+
+      <!-- Focused Detail Pane -->
+      <div class="settings-detail">
+        <div class="detail-head">
+          <h2 id="detailTitle">Nest Zones</h2>
+          <div id="detailActions" class="filters"></div>
+        </div>
+
+        <!-- ZONES -->
+        <div class="detail-section active" id="sec-zones">
+          <div class="panel">
+            <div class="toolbar">
+              <select id="drawKind">
+                <option value="nest">Draw Nest ROI (4K)</option>
+                <option value="exclude">Draw Exclude Zone</option>
+              </select>
+              <div class="filters">
+                <button class="btn sm" id="btnReloadLive">Reload</button>
+                <button class="btn primary sm" id="btnSaveZones">Save &amp; Push</button>
+              </div>
+            </div>
+            <div class="canvas-wrap" id="roiWrap">
+              <img id="liveImg" alt="Live camera frame" decoding="async"/>
+              <canvas id="roiCanvas"></canvas>
+            </div>
+            <div id="zoneMsg" style="font-size:12px;color:var(--ok);margin-top:6px"></div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:6px">
+              Tap a box to select, drag inside to move, drag handles to resize, or drag empty space to draw.
+            </div>
+          </div>
+          <div class="panel">
+            <div id="zoneList"></div>
+          </div>
+        </div>
+
+        <!-- GPU WORKER -->
+        <div class="detail-section" id="sec-worker">
+          <div class="panel">
+            <div class="toolbar">
+              <div>
+                <div style="font-weight:600;font-size:14px">Opportunistic GPU Worker</div>
+                <div style="font-size:12px;color:var(--muted)">YOLO11s + BioCLIP-2 with Arbiter GPU leasing</div>
+              </div>
+              <button class="btn primary sm" id="btnPair">Pair Worker</button>
+            </div>
+            <div id="pairBox" style="display:none">
+              <pre class="cmd" id="pairCmd"></pre>
+              <div style="font-size:11.5px;color:var(--muted)">Code expires in 15 minutes.</div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="toolbar">
+              <div style="font-weight:600">Paired Workers</div>
+              <button class="btn sm" id="btnRefreshWorkers">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Worker</th><th>Status</th><th>Device</th><th>Ver</th><th>Activity / Learned</th><th></th></tr></thead>
+                <tbody id="workerBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SPECIES STATS -->
+        <div class="detail-section" id="sec-species_stats">
+          <div class="panel">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio</th><th>Learned</th><th>Best</th></tr></thead>
+                <tbody id="speciesStatsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- CHECKLIST -->
+        <div class="detail-section" id="sec-checklist">
+          <div class="panel">
+            <div class="toolbar">
+              <div style="font-weight:600">BioCLIP-2 Local Species (<span id="chkCount">0</span>)</div>
+              <button class="btn sm" id="btnSyncBirdnet">Sync BirdNET-Go</button>
+            </div>
+            <div class="filters" style="margin-bottom:10px">
+              <input id="addCommon" type="text" placeholder="Common name" style="flex:1"/>
+              <input id="addSci" type="text" placeholder="Scientific (optional)" style="flex:1"/>
+              <button class="btn primary sm" id="btnAddSpecies">Add</button>
+            </div>
+            <div class="table-wrap" style="max-height:420px;overflow-y:auto">
+              <table>
+                <thead><tr><th>Use</th><th>Common Name</th><th>Scientific</th><th>Source</th><th>Audio</th></tr></thead>
+                <tbody id="checklistBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- BIRDNET AUDIO -->
+        <div class="detail-section" id="sec-audio">
+          <div class="panel">
+            <div class="toolbar">
+              <div style="font-weight:600">Recent BirdNET-Go Detections (1h)</div>
+              <button class="btn sm" id="btnRefreshAudio">Refresh</button>
+            </div>
+            <div class="table-wrap" style="max-height:520px;overflow-y:auto">
+              <table>
+                <thead><tr><th>Time</th><th>Species</th><th>Conf</th><th>Mic</th></tr></thead>
+                <tbody id="audioBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SYSTEM & EXPORT -->
+        <div class="detail-section" id="sec-system">
+          <div class="sg-card">
+            <div class="kv-row"><span>Version</span><span class="pill" id="verBadge">v0.2.6</span></div>
+            <div class="kv-row"><span>GPU Worker</span><span class="pill" id="pillWorker">checking...</span></div>
+            <div class="kv-row"><span>BirdNET-Go</span><span class="pill" id="pillBirdnet">...</span></div>
+            <div class="kv-row"><span>MQTT Bridge</span><span class="pill" id="pillMqtt">...</span></div>
+            <div class="kv-row"><span>Sightings Stored</span><span class="pill" id="pillTotals">0 total · 0 audio</span></div>
+          </div>
+          <div class="panel">
+            <div style="font-weight:600;margin-bottom:8px">Export Data</div>
+            <div class="filters">
+              <a class="btn sm" href="api/export/csv" download>Download CSV</a>
+              <a class="btn sm" href="api/export/birdsong" target="_blank">Birdsong JSON</a>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -295,7 +407,7 @@
     <div class="media-stage" id="mMediaStage"></div>
     <div id="mAudioLine" style="font-size:12px;color:#86efac;margin-bottom:8px;display:none"></div>
     <div id="mTop3" class="top3" style="display:none"></div>
-    <div class="panel" style="background:var(--panel2)">
+    <div class="panel" style="background:var(--card2)">
       <div class="filters">
         <input id="mSpeciesInput" list="speciesDatalist" type="text" placeholder="Correct / relabel species..." style="min-width:180px;flex:1"/>
         <datalist id="speciesDatalist"></datalist>

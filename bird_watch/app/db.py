@@ -575,6 +575,20 @@ class BirdWatchDB:
             latest = self._conn.execute(
                 "SELECT * FROM sightings WHERE false_positive=0 ORDER BY ts DESC LIMIT 1"
             ).fetchone()
+            ts_rows = self._conn.execute(
+                "SELECT ts FROM sightings WHERE false_positive=0"
+            ).fetchall()
+            hourly_counts = [0] * 24
+            hourly_today = [0] * 24
+            for r in ts_rows:
+                t = float(r["ts"])
+                h = datetime.fromtimestamp(t).hour
+                hourly_counts[h] += 1
+                if t >= local_midnight:
+                    hourly_today[h] += 1
+            peak_count = max(hourly_counts) if hourly_counts else 0
+            peak_hour = hourly_counts.index(peak_count) if peak_count > 0 else None
+            active_hrs = [h for h, c in enumerate(hourly_counts) if c > 0]
             return {
                 "total_sightings": total,
                 "today_sightings": today_count,
@@ -583,6 +597,12 @@ class BirdWatchDB:
                 "unique_species_today": sum(1 for r in species_rows if r["visits_today"] > 0),
                 "species_breakdown": [dict(r) for r in species_rows],
                 "zone_breakdown": [dict(r) for r in zone_rows],
+                "hourly_counts": hourly_counts,
+                "hourly_today": hourly_today,
+                "peak_hour": peak_hour,
+                "peak_count": peak_count,
+                "active_start_hour": active_hrs[0] if active_hrs else None,
+                "active_end_hour": active_hrs[-1] if active_hrs else None,
                 "latest": self._row_to_sighting(latest) if latest else None,
                 "now": now,
             }
