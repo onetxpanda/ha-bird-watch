@@ -1,0 +1,358 @@
+"""Bird Watch Opportunistic GPU Worker: stream -> YOLO -> BioCLIP-2 -> multi-frame visit upload."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import os
+import shutil
+import signal
+import socket
+import sys
+import tarfile
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+import torch
+from PIL import Image
+
+from .arbiter_client import OpportunisticGPU
+from .classifier import BioCLIPClassifier
+from .detector import BirdDetector
+from .stream import KeyframeStream, RollingClipBuffer
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+log = logging.getLogger("bird_watch.worker")
+
+BASE_DIR = Path(os.environ.get("BIRD_WATCH_HOME", "/opt/bird-watch-worker"))
+HUB_URL = os.environ.get("HUB_URL", "").rstrip("/")
+WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
+RESTREAM_OVERRIDE = os.environ.get("RESTREAM_URL", "").rstrip("/")
+HOSTNAME = socket.gethostname()
+
+
+def _read_version() -> tuple[str, str]:
+    cur = BASE_DIR / "current"
+    ver = (cur / "VERSION").read_text().strip() if (cur / "VERSION").is_file() else "0.1.0"
+    sha = (cur / ".package_sha256").read_text().strip() if (cur / ".package_sha256").is_file() else ""
+    return ver, sha
+
+
+def _jpeg_bytes(img: Image.Image, max_side: int | None = None, quality: int = 88) -> bytes:
+    out = img.convert("RGB")
+    if max_side and max(out.size) > max_side:
+        out.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    out.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+class VisitAccumulator:
+    """Groups consecutive frames of a bird visit in one zone and votes across sharpest frames."""
+
+    def __init__(self, zone_id: str, zone_name: str, started_ts: float) -> None:
+        self.zone_id = zone_id
+        self.zone_name = zone_name
+        self.started_ts = started_ts
+        self.last_seen_ts = started_ts
+        self.frames: list[dict[str, Any]] = []
+
+    def add(self, frame_img: Image.Image, det: dict[str, Any], top5: list[dict[str, Any]]) -> None:
+        self.last_seen_ts = time.time()
+        self.frames.append(
+            {
+                "ts": self.last_seen_ts,
+                "full_img": frame_img,
+                "crop_img": det["crop_img"],
+                "yolo_conf": det["conf"],
+                "sharpness": det["sharpness"],
+                "bbox_pct": det["bbox_pct"],
+                "top5": top5,
+            }
+        )
+        # Keep up to 6 sharpest/highest-confidence frames in RAM
+        if len(self.frames) > 6:
+            self.frames.sort(key=lambda f: f["yolo_conf"] * (1.0 + min(f["sharpness"], 1500.0) / 1500.0), reverse=True)
+            self.frames = self.frames[:6]
+
+    def finalize(self) -> tuple[dict[str, Any], bytes, bytes]:
+        # Weighted species vote across all frames in this visit
+        votes: dict[str, dict[str, Any]] = {}
+        total_w = 0.0
+        for f in self.frames:
+            w = float(f["yolo_conf"]) * (0.5 + min(float(f["sharpness"]), 1200.0) / 1200.0)
+            total_w += w
+            for cand in f["top5"]:
+                sp = cand["common_name"]
+                entry = votes.setdefault(
+                    sp,
+                    {"common_name": sp, "scientific_name": cand.get("scientific_name") or "", "wsum": 0.0},
+                )
+                entry["wsum"] += w * float(cand["score"])
+
+        ranked = sorted(
+            (
+                {
+                    "common_name": v["common_name"],
+                    "scientific_name": v["scientific_name"],
+                    "score": round(v["wsum"] / max(1e-6, total_w), 4),
+                }
+                for v in votes.values()
+            ),
+            key=lambda x: -x["score"],
+        )[:5]
+
+        best = max(
+            self.frames,
+            key=lambda f: f["yolo_conf"] * (0.5 + min(f["sharpness"], 1500.0) / 1500.0),
+        )
+        meta = {
+            "ts": self.started_ts,
+            "ended_ts": self.last_seen_ts,
+            "zone_id": self.zone_id,
+            "zone_name": self.zone_name,
+            "yolo_confidence": round(float(best["yolo_conf"]), 4),
+            "visual_top": ranked,
+            "frames_voted": len(self.frames),
+            "bbox": best["bbox_pct"],
+        }
+        full_jpg = _jpeg_bytes(best["full_img"], max_side=1920, quality=85)
+        crop_jpg = _jpeg_bytes(best["crop_img"], max_side=960, quality=92)
+        return meta, full_jpg, crop_jpg
+
+
+class BirdWatchWorker:
+    def __init__(self) -> None:
+        if not HUB_URL or not WORKER_TOKEN:
+            raise RuntimeError("HUB_URL and WORKER_TOKEN must be set")
+        self.sess = requests.Session()
+        self.sess.headers["Authorization"] = f"Bearer {WORKER_TOKEN}"
+        self.code_version, self.package_sha = _read_version()
+        self.cuda_available = torch.cuda.is_available()
+        self.gpu = OpportunisticGPU(label="bird-watch-worker")
+        self.detector = BirdDetector("yolo11s.pt")
+        self.classifier = BioCLIPClassifier()
+        self.stream: KeyframeStream | None = None
+        self.clips: RollingClipBuffer | None = None
+        self.cfg: dict[str, Any] = {}
+        self.config_hash = ""
+        self.device = "cpu"
+        self.stop_flag = False
+        self.frames_checked = 0
+        self.visits_uploaded = 0
+        self.active_visits: dict[str, VisitAccumulator] = {}
+        self.zone_cooldown: dict[str, float] = {}
+
+    def _release_models(self) -> None:
+        self.detector.release_gpu()
+        self.classifier.release_gpu()
+        if self.cuda_available:
+            torch.cuda.empty_cache()
+
+    def _sync_device(self) -> None:
+        target = self.gpu.ensure_device(self.cuda_available, self._release_models)
+        if target != self.device:
+            log.info("Switching inference device: %s -> %s (%s)", self.device, target, self.gpu.status_text)
+            self.detector.to(target)
+            self.classifier.to(target)
+            self.device = target
+            if target == "cpu" and self.cuda_available:
+                torch.cuda.empty_cache()
+
+    def _pull_config(self) -> None:
+        r = self.sess.get(f"{HUB_URL}/api/worker/config", timeout=10)
+        r.raise_for_status()
+        cfg = r.json()
+        old_stream = self.cfg.get("stream_name")
+        self.cfg = cfg
+        self.config_hash = cfg.get("config_hash") or ""
+        self.classifier.update_species(cfg.get("species") or [])
+        stream_name = cfg.get("stream_name") or "birds_camera"
+        if stream_name != old_stream or self.stream is None:
+            if self.stream:
+                self.stream.stop()
+            if self.clips:
+                self.clips.stop()
+            base_rtsp = RESTREAM_OVERRIDE or (cfg.get("restream_url") or "").rstrip("/")
+            rtsp_url = f"{base_rtsp}/{stream_name}"
+            self.stream = KeyframeStream(rtsp_url)
+            self.clips = RollingClipBuffer(rtsp_url, BASE_DIR / "clips")
+        log.info(
+            "Config synced (hash=%s, stream=%s, zones=%d, species=%d)",
+            self.config_hash,
+            stream_name,
+            len(cfg.get("zones") or []),
+            len(cfg.get("species") or []),
+        )
+
+    def _self_update(self, new_ver: str, new_sha: str) -> None:
+        log.info("Self-updating worker package to v%s (%s)...", new_ver, new_sha[:10])
+        rel_dir = BASE_DIR / "releases" / f"{new_ver}-{new_sha[:8]}"
+        tmp_tgz = BASE_DIR / "releases" / ".update.tar.gz"
+        r = self.sess.get(f"{HUB_URL}/api/worker/package.tar.gz", timeout=30)
+        r.raise_for_status()
+        data = r.content
+        if hashlib.sha256(data).hexdigest() != new_sha:
+            log.error("Update SHA-256 mismatch; aborting update")
+            return
+        tmp_tgz.write_bytes(data)
+        if rel_dir.exists():
+            shutil.rmtree(rel_dir)
+        rel_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tmp_tgz, "r:gz") as tf:
+            tf.extractall(rel_dir)
+        tmp_tgz.unlink(missing_ok=True)
+        (rel_dir / ".package_sha256").write_text(new_sha + "\n")
+        cur_link = BASE_DIR / "current"
+        tmp_link = BASE_DIR / ".current.new"
+        tmp_link.unlink(missing_ok=True)
+        tmp_link.symlink_to(rel_dir)
+        tmp_link.replace(cur_link)
+        log.info("Update staged; exiting 75 for systemd restart")
+        self.gpu.close(self._release_models)
+        sys.exit(75)
+
+    def _checkin(self) -> None:
+        payload = {
+            "hostname": HOSTNAME,
+            "code_version": self.code_version,
+            "package_sha256": self.package_sha,
+            "device": self.device,
+            "status": {
+                "arbiter_state": self.gpu.status_text,
+                "stream_connected": bool(self.stream and self.stream.connected),
+                "frames_received": self.stream.frames_received if self.stream else 0,
+                "frames_checked": self.frames_checked,
+                "corrupt_skipped": self.stream.corrupt_skipped if self.stream else 0,
+                "visits_uploaded": self.visits_uploaded,
+                "config_hash": self.config_hash,
+            },
+        }
+        try:
+            r = self.sess.post(f"{HUB_URL}/api/worker/checkin", json=payload, timeout=8)
+            if r.status_code == 200:
+                d = r.json()
+                if d.get("package_sha256") and self.package_sha and d["package_sha256"] != self.package_sha:
+                    self._self_update(d.get("code_version") or "0.0.0", d["package_sha256"])
+                if d.get("config_hash") and d["config_hash"] != self.config_hash:
+                    self._pull_config()
+        except Exception as exc:
+            log.warning("Checkin failed: %s", exc)
+
+    def _upload_visit(self, visit: VisitAccumulator) -> None:
+        meta, full_jpg, crop_jpg = visit.finalize()
+        meta["camera"] = self.cfg.get("stream_name") or "birds_camera"
+        clip_mp4 = self.clips.extract_recent_mp4(max_segments=2) if self.clips else None
+        files: dict[str, Any] = {
+            "meta": (None, __import__("json").dumps(meta), "application/json"),
+            "full": ("full.jpg", full_jpg, "image/jpeg"),
+            "crop": ("crop.jpg", crop_jpg, "image/jpeg"),
+        }
+        if clip_mp4:
+            files["clip"] = ("clip.mp4", clip_mp4, "video/mp4")
+        try:
+            r = self.sess.post(f"{HUB_URL}/api/worker/sighting", files=files, timeout=25)
+            r.raise_for_status()
+            self.visits_uploaded += 1
+            s = r.json().get("sighting") or {}
+            log.info(
+                "Uploaded sighting #%s: %s (visual=%.2f fused=%.2f audio=%s zone=%s)",
+                s.get("id"),
+                s.get("species"),
+                s.get("visual_confidence", 0),
+                s.get("fused_confidence", 0),
+                s.get("audio_confirmed"),
+                visit.zone_name,
+            )
+        except Exception as exc:
+            log.warning("Failed to upload sighting: %s", exc)
+
+    def run(self) -> None:
+        def _sig(signum: int, frame: Any) -> None:
+            self.stop_flag = True
+
+        signal.signal(signal.SIGTERM, _sig)
+        signal.signal(signal.SIGINT, _sig)
+
+        self._sync_device()
+        while not self.stop_flag:
+            try:
+                self._pull_config()
+                break
+            except Exception as exc:
+                log.warning("Waiting for Bird Watch hub (%s): %s", HUB_URL, exc)
+                time.sleep(5)
+
+        last_checkin = 0.0
+        last_frame_ts = 0.0
+        last_detect = 0.0
+
+        try:
+            while not self.stop_flag:
+                now_m = time.monotonic()
+                self._sync_device()
+                if now_m - last_checkin >= 15.0:
+                    self._checkin()
+                    last_checkin = now_m
+
+                detect_every = float(self.cfg.get("detect_every_s") or 2.0)
+                if self.stream and (now_m - last_detect >= detect_every):
+                    frame = self.stream.get_clean_frame(last_used_ts=last_frame_ts)
+                    if frame is not None:
+                        last_frame_ts, jpg_bytes = frame
+                        last_detect = now_m
+                        try:
+                            img = Image.open(io.BytesIO(jpg_bytes)).convert("RGB")
+                            self.frames_checked += 1
+                            dets = self.detector.detect(
+                                img,
+                                zones=self.cfg.get("zones") or [],
+                                conf_thresh=float(self.cfg.get("yolo_confidence") or 0.30),
+                                force_scan=bool(self.active_visits),
+                            )
+                            now_wall = time.time()
+                            for det in dets:
+                                zkey = det["zone_id"] or "porch"
+                                if zkey not in self.active_visits and (now_wall - self.zone_cooldown.get(zkey, 0.0)) < 25.0:
+                                    continue
+                                top5 = self.classifier.classify_crop(det["crop_img"])
+                                visit = self.active_visits.get(zkey)
+                                if visit is None:
+                                    visit = VisitAccumulator(det["zone_id"], det["zone_name"], now_wall)
+                                    self.active_visits[zkey] = visit
+                                visit.add(img, det, top5)
+                        except Exception as exc:
+                            log.warning("Frame processing error: %s", exc)
+
+                # Finalize visits that ended (>6s quiet) or collected 5 sharp frames / >12s duration
+                now_wall = time.time()
+                for zkey in list(self.active_visits.keys()):
+                    v = self.active_visits[zkey]
+                    age = now_wall - v.started_ts
+                    quiet = now_wall - v.last_seen_ts
+                    if quiet >= 6.0 or len(v.frames) >= 5 or age >= 12.0:
+                        del self.active_visits[zkey]
+                        self.zone_cooldown[zkey] = now_wall
+                        self._upload_visit(v)
+
+                time.sleep(0.25)
+        finally:
+            if self.stream:
+                self.stream.stop()
+            if self.clips:
+                self.clips.stop()
+            self.gpu.close(self._release_models)
+
+
+def main() -> None:
+    BirdWatchWorker().run()
+
+
+if __name__ == "__main__":
+    main()

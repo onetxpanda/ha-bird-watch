@@ -1,0 +1,55 @@
+name: Bird Watch
+version: "0.1.0"
+slug: bird_watch
+description: Visual bird detection, BioCLIP-2 species classification, nest ROI monitoring, and BirdNET-Go audio-visual fusion.
+url: https://github.com/onetxpanda/ha-bird-watch
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:bird
+panel_title: Bird Watch
+hassio_api: true
+homeassistant_api: true
+services:
+  - mqtt:want
+ports:
+  8767/tcp: 8767
+ports_description:
+  8767/tcp: Worker sync, upload, and self-update API
+options:
+  stream_name: birds_camera
+  sub_stream_name: birds_camera_sub
+  go2rtc_url: http://ccab4aaf-frigate-fa:1984
+  restream_url: rtsp://ccab4aaf-frigate-fa:8554
+  worker_restream_url: ""
+  advertise_url: ""
+  birdnet_url: http://db21ed7f-birdnet-go:8080
+  birdnet_mqtt_topic: birdnet
+  birdnet_camera_source: Birds camera
+  detect_every_s: 2
+  yolo_confidence: 0.30
+  bioclip_min_confidence: 0.20
+  audio_window_s: 60
+  retention_days: 30
+  max_storage_mb: 4096
+schema:
+  stream_name: str
+  sub_stream_name: str?
+  go2rtc_url: url
+  restream_url: str
+  worker_restream_url: str?
+  advertise_url: str?
+  birdnet_url: url?
+  birdnet_mqtt_topic: str?
+  birdnet_camera_source: str?
+  detect_every_s: int(1,30)
+  yolo_confidence: float(0.05,0.95)
+  bioclip_min_confidence: float(0.05,0.95)
+  audio_window_s: int(10,300)
+  retention_days: int(1,365)
+  max_storage_mb: int(256,65536)

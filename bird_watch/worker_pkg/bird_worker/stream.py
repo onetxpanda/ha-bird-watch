@@ -1,0 +1,285 @@
+"""RTSP keyframe reader with ffmpeg stderr corrupt-frame guard + rolling clip ring buffer."""
+
+from __future__ import annotations
+
+import collections
+import logging
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("bird_watch.stream")
+
+ERR_GRACE_S = 0.35
+
+
+class KeyframeStream:
+    """Reads native-resolution keyframes from go2rtc RTSP via ffmpeg, rejecting corrupt frames."""
+
+    def __init__(self, rtsp_url: str) -> None:
+        self.rtsp_url = rtsp_url
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._latest: tuple[float, bytes, float] | None = None  # (ts, jpeg_bytes, prev_ts)
+        self._errors: collections.deque[tuple[float, str]] = collections.deque(maxlen=200)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self.frames_received = 0
+        self.corrupt_skipped = 0
+        self.connected = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        p = self._proc
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+    def _stderr_reader(self, pipe: Any) -> None:
+        last_log = 0.0
+        for raw in pipe:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            now = time.monotonic()
+            with self._lock:
+                self._errors.append((now, line))
+            if now - last_log > 30.0:
+                log.warning("ffmpeg stderr (%s): %s", self.rtsp_url, line[:240])
+                last_log = now
+
+    def _run(self) -> None:
+        backoff = 2.0
+        while not self._stop.is_set():
+            cmd = [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "repeat+error",
+                "-rtsp_transport",
+                "tcp",
+                "-skip_frame",
+                "nokey",
+                "-i",
+                self.rtsp_url,
+                "-an",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-q:v",
+                "2",
+                "-",
+            ]
+            log.info("Starting keyframe stream: %s", self.rtsp_url)
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+            except Exception as exc:
+                log.error("Failed to start ffmpeg: %s", exc)
+                self._stop.wait(backoff)
+                backoff = min(30.0, backoff * 1.5)
+                continue
+
+            self._proc = proc
+            t_err = threading.Thread(target=self._stderr_reader, args=(proc.stderr,), daemon=True)
+            t_err.start()
+
+            buf = bytearray()
+            prev_ts = time.monotonic()
+            assert proc.stdout is not None
+            try:
+                while not self._stop.is_set():
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    while True:
+                        soi = buf.find(b"\xff\xd8")
+                        if soi < 0:
+                            buf.clear()
+                            break
+                        if soi > 0:
+                            del buf[:soi]
+                        eoi = buf.find(b"\xff\xd9", 2)
+                        if eoi < 0:
+                            break
+                        jpg = bytes(buf[: eoi + 2])
+                        del buf[: eoi + 2]
+                        now = time.monotonic()
+                        with self._lock:
+                            self._latest = (now, jpg, prev_ts)
+                            self.frames_received += 1
+                            self.connected = True
+                        prev_ts = now
+                        backoff = 2.0
+            finally:
+                self.connected = False
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+
+            if not self._stop.is_set():
+                log.warning("Keyframe stream ended; reconnecting in %.0fs", backoff)
+                self._stop.wait(backoff)
+                backoff = min(30.0, backoff * 1.5)
+
+    def get_clean_frame(self, last_used_ts: float = 0.0) -> tuple[float, bytes] | None:
+        """Return (monotonic_ts, jpeg_bytes) if a fresh, uncorrupted keyframe is available."""
+        with self._lock:
+            item = self._latest
+            if item is None:
+                return None
+            ts, jpg, prev_ts = item
+            if ts <= last_used_ts:
+                return None
+            # Wait briefly so trailing ffmpeg decode errors have a chance to arrive
+            if time.monotonic() - ts < ERR_GRACE_S:
+                return None
+            # Reject if any ffmpeg error occurred between previous frame and ts + ERR_GRACE_S
+            for ets, _ in self._errors:
+                if prev_ts - 0.1 <= ets <= ts + ERR_GRACE_S:
+                    self.corrupt_skipped += 1
+                    return None
+            return ts, jpg
+
+
+class RollingClipBuffer:
+    """Maintains a tiny stream-copied rolling segment ring buffer to export short H.264 visit clips."""
+
+    def __init__(self, rtsp_url: str, work_dir: Path) -> None:
+        self.rtsp_url = rtsp_url
+        self.seg_dir = work_dir / "ring_segments"
+        self.seg_dir.mkdir(parents=True, exist_ok=True)
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        p = self._proc
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+    def _run(self) -> None:
+        backoff = 3.0
+        while not self._stop.is_set():
+            for old in self.seg_dir.glob("seg_*.ts"):
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            cmd = [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                self.rtsp_url,
+                "-c",
+                "copy",
+                "-f",
+                "segment",
+                "-segment_time",
+                "4",
+                "-segment_wrap",
+                "5",
+                "-reset_timestamps",
+                "1",
+                str(self.seg_dir / "seg_%02d.ts"),
+            ]
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._proc = proc
+                while not self._stop.is_set() and proc.poll() is None:
+                    self._stop.wait(1.0)
+                if proc.poll() is None:
+                    proc.terminate()
+            except Exception as exc:
+                log.warning("Clip ring buffer error: %s", exc)
+            if not self._stop.is_set():
+                self._stop.wait(backoff)
+                backoff = min(30.0, backoff * 1.5)
+
+    def extract_recent_mp4(self, max_segments: int = 2) -> bytes | None:
+        """Stitch the latest completed ring segments into a browser-compatible 1080p H.264 MP4."""
+        segs = sorted(
+            (p for p in self.seg_dir.glob("seg_*.ts") if p.stat().st_size > 20_000),
+            key=lambda p: p.stat().st_mtime,
+        )
+        if not segs:
+            return None
+        # Skip the very newest actively-written segment if we have >=2 segments
+        chosen = segs[-(max_segments + 1) : -1] if len(segs) >= 2 else segs[-1:]
+        if not chosen:
+            return None
+
+        with tempfile.TemporaryDirectory(prefix="bwclip_") as td:
+            tdp = Path(td)
+            copies: list[Path] = []
+            for idx, src in enumerate(chosen):
+                dst = tdp / f"in_{idx}.ts"
+                try:
+                    shutil.copy2(src, dst)
+                    copies.append(dst)
+                except OSError:
+                    pass
+            if not copies:
+                return None
+            list_file = tdp / "concat.txt"
+            list_file.write_text("\n".join(f"file '{c.name}'" for c in copies) + "\n", encoding="utf-8")
+            out_mp4 = tdp / "visit.mp4"
+            cmd = [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(list_file),
+                "-vf",
+                "scale='min(1920,iw)':-2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "26",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "+faststart",
+                "-t",
+                "8",
+                "-y",
+                str(out_mp4),
+            ]
+            r = subprocess.run(cmd, capture_output=True, timeout=25)
+            if r.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 5000:
+                return out_mp4.read_bytes()
+        return None

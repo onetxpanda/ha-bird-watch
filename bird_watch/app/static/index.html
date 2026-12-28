@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Bird Watch</title>
+<style>
+  :root {
+    --bg:#0b1017; --panel:#121925; --panel2:#182233; --border:#26344a;
+    --text:#e8eef7; --muted:#8ea0ba; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13.5px}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20}
+  .brand{display:flex;align-items:center;gap:10px}
+  .brand h1{margin:0;font-size:17px;font-weight:700}
+  .ver{font-size:11px;color:var(--muted);background:var(--panel2);padding:2px 7px;border-radius:99px;border:1px solid var(--border)}
+  nav{display:flex;gap:6px;flex-wrap:wrap}
+  .tab{padding:7px 13px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted);font-weight:600;cursor:pointer;font-size:12.5px}
+  .tab:hover{color:var(--text);border-color:#455d82}
+  .tab.active{background:var(--accent);border-color:var(--accent);color:#04121f}
+  .pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .pill{font-size:11.5px;padding:3px 9px;border-radius:99px;border:1px solid var(--border);background:var(--panel2);color:var(--muted)}
+  .pill.ok{border-color:rgba(34,197,94,.45);color:#86efac;background:rgba(34,197,94,.12)}
+  .pill.warn{border-color:rgba(245,158,11,.45);color:#fcd34d;background:rgba(245,158,11,.12)}
+  main{max-width:1360px;margin:0 auto;padding:16px 18px}
+  .view{display:none}.view.active{display:block}
+  .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:16px}
+  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+  .kpi .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  .kpi .val{font-size:22px;font-weight:700;margin-top:4px}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  select,input[type=text],input[type=number]{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:6px 9px;font-size:12.5px}
+  .btn{padding:7px 12px;border-radius:8px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{border-color:var(--accent);background:#1f2d45}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#04121f}
+  .btn.danger{border-color:rgba(239,68,68,.5);color:#fca5a5}
+  .btn.sm{padding:4px 8px;font-size:11.5px;border-radius:6px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+  .thumb-wrap{position:relative;aspect-ratio:16/10;background:#070a10;overflow:hidden;cursor:pointer}
+  .thumb-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+  .thumb-badges{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;pointer-events:none}
+  .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(9,13,20,.82);border:1px solid rgba(255,255,255,.15);color:#fff;backdrop-filter:blur(4px)}
+  .badge.audio{background:rgba(34,197,94,.88);color:#031b0b;border-color:#4ade80}
+  .badge.manual{background:rgba(56,189,248,.9);color:#041322;border-color:#7dd3fc}
+  .cbody{padding:11px 13px;display:flex;flex-direction:column;gap:7px;flex:1}
+  .sp-name{font-size:15px;font-weight:700}
+  .sp-sci{font-size:11.5px;color:var(--muted);font-style:italic}
+  .meta{font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px}
+  .top3{font-size:11.5px;color:#b8c7df;background:var(--panel2);border-radius:7px;padding:6px 8px;display:flex;flex-direction:column;gap:3px}
+  .top3-row{display:flex;justify-content:space-between;gap:6px}
+  .cfoot{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
+  .roi-layout{display:grid;grid-template-columns:1fr 330px;gap:14px}
+  @media(max-width:960px){.roi-layout{grid-template-columns:1fr}}
+  .canvas-wrap{position:relative;background:#05080d;border-radius:10px;overflow:hidden;border:1px solid var(--border);user-select:none}
+  .canvas-wrap img{width:100%;display:block}
+  .canvas-wrap canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+  .zone-item{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}
+  .zone-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+  .two-col{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}
+  @media(max-width:960px){.two-col{grid-template-columns:1fr}}
+  pre.cmd{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;overflow-x:auto;font-size:12px;color:#7dd3fc;margin:8px 0}
+  .modal-bg{position:fixed;inset:0;background:rgba(4,7,12,.82);display:none;align-items:center;justify-content:center;z-index:100;padding:16px}
+  .modal-bg.open{display:flex}
+  .modal{background:var(--panel);border:1px solid var(--border);border-radius:12px;max-width:980px;width:100%;max-height:92vh;overflow-y:auto;padding:16px}
+  .modal-media{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
+  @media(max-width:760px){.modal-media{grid-template-columns:1fr}}
+  .modal-media img,.modal-media video{width:100%;border-radius:8px;border:1px solid var(--border);background:#000}
+  .empty{text-align:center;padding:42px 20px;color:var(--muted);background:var(--panel);border:1px dashed var(--border);border-radius:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>Bird Watch</h1>
+    <span class="ver" id="verBadge">v0.1.0</span>
+  </div>
+  <nav>
+    <button class="tab active" data-tab="sightings">Sightings</button>
+    <button class="tab" data-tab="zones">Nest Zones</button>
+    <button class="tab" data-tab="species">Species &amp; Audio</button>
+    <button class="tab" data-tab="worker">GPU Worker</button>
+  </nav>
+  <div class="pills">
+    <span class="pill" id="pillWorker">Worker: checking...</span>
+    <span class="pill" id="pillBirdnet">BirdNET-Go: ...</span>
+    <span class="pill" id="pillMqtt">MQTT: ...</span>
+  </div>
+</header>
+
+<main>
+  <!-- SIGHTINGS TAB -->
+  <section id="tab-sightings" class="view active">
+    <div class="kpi-row" id="kpiRow"></div>
+    <div class="toolbar">
+      <div class="filters">
+        <select id="fZone"><option value="">All Zones</option></select>
+        <select id="fSpecies"><option value="">All Species</option></select>
+        <label style="color:var(--muted);font-size:12px;display:inline-flex;gap:5px;align-items:center">
+          <input type="checkbox" id="fShowFp"/> Show false positives
+        </label>
+      </div>
+      <div class="filters">
+        <button class="btn" id="btnRefresh">Refresh</button>
+        <a class="btn" href="api/export/csv" download>Export CSV</a>
+        <a class="btn" href="api/export/birdsong" target="_blank">Birdsong JSON</a>
+      </div>
+    </div>
+    <div id="sightingGrid" class="grid"></div>
+  </section>
+
+  <!-- NEST ZONES TAB -->
+  <section id="tab-zones" class="view">
+    <div class="roi-layout">
+      <div class="panel">
+        <div class="toolbar" style="margin-bottom:8px">
+          <div style="font-weight:700">Live 4K Camera — Drag to Draw a Zone</div>
+          <div class="filters">
+            <select id="drawKind">
+              <option value="nest">Draw Nest ROI (native 4K crop)</option>
+              <option value="exclude">Draw Exclude Zone (ignore motion)</option>
+            </select>
+            <button class="btn sm" id="btnReloadLive">Reload Frame</button>
+          </div>
+        </div>
+        <div class="canvas-wrap" id="roiWrap">
+          <img id="liveImg" alt="Live camera frame"/>
+          <canvas id="roiCanvas"></canvas>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:8px">
+          Green boxes are cropped at native 4K resolution for high-accuracy small-bird detection &amp; BioCLIP-2 ID. Red boxes are masked out of the full-frame pass.
+        </div>
+      </div>
+      <div class="panel">
+        <div class="toolbar" style="margin-bottom:8px">
+          <div style="font-weight:700">Zones</div>
+          <button class="btn primary sm" id="btnSaveZones">Save &amp; Push</button>
+        </div>
+        <div id="zoneList"></div>
+        <div id="zoneMsg" style="font-size:12px;color:var(--ok);margin-top:6px"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SPECIES & AUDIO TAB -->
+  <section id="tab-species" class="view">
+    <div class="two-col">
+      <div class="panel">
+        <div class="toolbar">
+          <div style="font-weight:700">Visual Species Breakdown</div>
+        </div>
+        <table>
+          <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio Match</th><th>Best Conf</th></tr></thead>
+          <tbody id="speciesStatsBody"></tbody>
+        </table>
+
+        <div class="toolbar" style="margin-top:18px">
+          <div style="font-weight:700">BioCLIP-2 Local Species Checklist (<span id="chkCount">0</span>)</div>
+          <button class="btn sm" id="btnSyncBirdnet">Sync BirdNET-Go</button>
+        </div>
+        <div class="filters" style="margin-bottom:10px">
+          <input id="addCommon" type="text" placeholder="Common name (e.g. Painted Bunting)" style="flex:1"/>
+          <input id="addSci" type="text" placeholder="Scientific name (optional)" style="flex:1"/>
+          <button class="btn primary sm" id="btnAddSpecies">Add</button>
+        </div>
+        <div style="max-height:360px;overflow-y:auto">
+          <table>
+            <thead><tr><th>Use</th><th>Common Name</th><th>Scientific Name</th><th>Source</th><th>Audio</th></tr></thead>
+            <tbody id="checklistBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar">
+          <div style="font-weight:700">Recent BirdNET-Go Audio Detections (1h)</div>
+          <button class="btn sm" id="btnRefreshAudio">Refresh</button>
+        </div>
+        <div style="max-height:600px;overflow-y:auto">
+          <table>
+            <thead><tr><th>Time</th><th>Species</th><th>Conf</th><th>Mic</th></tr></thead>
+            <tbody id="audioBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- WORKER TAB -->
+  <section id="tab-worker" class="view">
+    <div class="panel" style="margin-bottom:14px">
+      <div class="toolbar">
+        <div>
+          <div style="font-weight:700;font-size:15px">Connect Opportunistic GPU Worker</div>
+          <div style="font-size:12px;color:var(--muted)">Runs YOLO + BioCLIP-2 on your GPU host using <code>/run/arbiter/arbiter.sock</code> (falls back to CPU when another job needs the GPU).</div>
+        </div>
+        <button class="btn primary" id="btnPair">Generate Install Command</button>
+      </div>
+      <div id="pairBox" style="display:none">
+        <pre class="cmd" id="pairCmd"></pre>
+        <div style="font-size:11.5px;color:var(--muted)">Code expires in 15 minutes. Installs systemd service <code>bird-watch-worker.service</code> under <code>/opt/bird-watch-worker</code>.</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="toolbar">
+        <div style="font-weight:700">Paired Workers</div>
+        <button class="btn sm" id="btnRefreshWorkers">Refresh</button>
+      </div>
+      <table>
+        <thead><tr><th>Name / Host</th><th>Status</th><th>Device / Arbiter</th><th>Version</th><th>Frames / Visits</th><th></th></tr></thead>
+        <tbody id="workerBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<!-- SIGHTING DETAIL / RELABEL MODAL -->
+<div class="modal-bg" id="detailModal">
+  <div class="modal">
+    <div class="toolbar">
+      <div>
+        <div id="mTitle" style="font-size:17px;font-weight:700"></div>
+        <div id="mSub" style="font-size:12px;color:var(--muted)"></div>
+      </div>
+      <button class="btn sm" id="mClose">Close</button>
+    </div>
+    <div class="modal-media" id="mMedia"></div>
+    <div class="panel" style="background:var(--panel2);margin-top:8px">
+      <div style="font-weight:600;margin-bottom:8px">Correct / Relabel Species</div>
+      <div class="filters">
+        <input id="mSpeciesInput" list="speciesDatalist" type="text" placeholder="Choose or type species..." style="min-width:240px;flex:1"/>
+        <datalist id="speciesDatalist"></datalist>
+        <button class="btn primary sm" id="mSaveLabel">Save Label</button>
+        <button class="btn sm" id="mToggleFp">Mark False Positive</button>
+        <button class="btn danger sm" id="mDelete">Delete</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
