@@ -487,6 +487,7 @@ class BirdWatchApp:
         app.router.add_get("/api/worker/media/crops/{name}", self._w_crop_media)
         app.router.add_post("/api/worker/checkin", self._w_checkin)
         app.router.add_post("/api/worker/sighting", self._w_upload_sighting)
+        app.router.add_post("/api/worker/sighting/{sid}/media", self._w_update_sighting_media)
         return app
 
     def _require_worker(self, request: web.Request) -> dict[str, Any]:
@@ -659,6 +660,32 @@ class BirdWatchApp:
             bool(clip_rel),
         )
         return web.json_response({"ok": True, "sighting": sighting})
+
+    async def _w_update_sighting_media(self, request: web.Request) -> web.Response:
+        self._require_worker(request)
+        sid = int(request.match_info["sid"])
+        s = self.db.get_sighting(sid)
+        if not s:
+            return web.json_response({"error": "Not found"}, status=404)
+        reader = await request.multipart()
+        full_bytes: bytes | None = None
+        crop_bytes: bytes | None = None
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "full":
+                full_bytes = await part.read()
+            elif part.name == "crop":
+                crop_bytes = await part.read()
+        if full_bytes and s.get("full_path"):
+            (self.db.media_dir / s["full_path"]).write_bytes(full_bytes)
+        if crop_bytes and s.get("crop_path"):
+            (self.db.media_dir / s["crop_path"]).write_bytes(crop_bytes)
+        stats = self.db.stats_summary()
+        if stats.get("latest") and stats["latest"]["id"] == sid and (crop_bytes or full_bytes):
+            self.mqtt.publish_sighting(s, stats, crop_bytes=crop_bytes or full_bytes)
+        return web.json_response({"ok": True, "id": sid})
 
     async def _prune_loop(self) -> None:
         while True:
