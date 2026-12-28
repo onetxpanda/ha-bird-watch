@@ -105,6 +105,9 @@ class BirdWatchApp:
         )
         self._host_ip = _supervisor_host_ip() or "homeassistant.local"
         self._bg_tasks: list[asyncio.Task[Any]] = []
+        self._live_jpg: bytes | None = None
+        self._live_jpg_ts: float = 0.0
+        self._live_lock = asyncio.Lock()
 
     def advertise_hub_url(self) -> str:
         adv = str(self.options.get("advertise_url") or "").strip().rstrip("/")
@@ -179,40 +182,67 @@ class BirdWatchApp:
             }
         )
 
-    async def _api_live_jpg(self, request: web.Request) -> web.Response:
-        go2rtc = str(self.options.get("go2rtc_url") or "http://ccab4aaf-frigate-fa:1984").rstrip("/")
-        stream = request.query.get("src") or str(self.options.get("stream_name") or "birds_camera")
-        sub = str(self.options.get("sub_stream_name") or "")
-        timeout = aiohttp.ClientTimeout(total=8)
-        async with aiohttp.ClientSession(timeout=timeout) as sess:
-            for cand in [stream] + ([sub] if sub and sub != stream else []):
-                try:
-                    async with sess.get(f"{go2rtc}/api/frame.jpeg?src={cand}") as r:
+    async def _fetch_live_4k(self) -> bytes | None:
+        """Fetch a native full-res frame from stream_name only (never sub stream)."""
+        async with self._live_lock:
+            go2rtc = str(self.options.get("go2rtc_url") or "http://ccab4aaf-frigate-fa:1984").rstrip("/")
+            stream = str(self.options.get("stream_name") or "birds_camera")
+            timeout = aiohttp.ClientTimeout(total=8)
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as sess:
+                    async with sess.get(f"{go2rtc}/api/frame.jpeg?src={stream}") as r:
                         if r.status == 200:
                             body = await r.read()
                             if len(body) > 1000:
-                                return web.Response(
-                                    body=body,
-                                    content_type="image/jpeg",
-                                    headers={"Cache-Control": "no-store"},
-                                )
-                except Exception:
-                    pass
-        # Fallback: single frame via ffmpeg from internal RTSP restream
-        rtsp = f"{str(self.options.get('restream_url') or 'rtsp://ccab4aaf-frigate-fa:8554').rstrip('/')}/{stream}"
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-rtsp_transport", "tcp", "-i", rtsp,
-                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                                self._live_jpg = body
+                                self._live_jpg_ts = time.time()
+                                return body
+            except Exception as exc:
+                log.debug("go2rtc snapshot failed for %s: %s", stream, exc)
+            # Fallback: single frame via ffmpeg from main RTSP restream (never sub)
+            rtsp = f"{str(self.options.get('restream_url') or 'rtsp://ccab4aaf-frigate-fa:8554').rstrip('/')}/{stream}"
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-rtsp_transport", "tcp", "-i", rtsp,
+                    "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+                if proc.returncode == 0 and len(out) > 1000:
+                    self._live_jpg = out
+                    self._live_jpg_ts = time.time()
+                    return out
+            except Exception as exc:
+                log.warning("Live JPEG fallback failed: %s", exc)
+            return self._live_jpg
+
+    async def _live_cache_loop(self) -> None:
+        while True:
+            try:
+                await self._fetch_live_4k()
+            except Exception:
+                pass
+            await asyncio.sleep(60)
+
+    async def _api_live_jpg(self, request: web.Request) -> web.Response:
+        fresh = request.query.get("fresh") == "1"
+        if not fresh and self._live_jpg:
+            if time.time() - self._live_jpg_ts > 30.0 and not self._live_lock.locked():
+                asyncio.create_task(self._fetch_live_4k())
+            return web.Response(
+                body=self._live_jpg,
+                content_type="image/jpeg",
+                headers={"Cache-Control": "no-store"},
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
-            if proc.returncode == 0 and len(out) > 1000:
-                return web.Response(body=out, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
-        except Exception as exc:
-            log.warning("Live JPEG fallback failed: %s", exc)
+        body = await self._fetch_live_4k()
+        if body:
+            return web.Response(
+                body=body,
+                content_type="image/jpeg",
+                headers={"Cache-Control": "no-store"},
+            )
         return web.Response(status=503, text="Unable to grab live frame")
 
     async def _api_get_zones(self, request: web.Request) -> web.Response:
@@ -552,6 +582,7 @@ class BirdWatchApp:
     async def run(self) -> None:
         self.mqtt.start(self.db.get_zones())
         self._bg_tasks.append(asyncio.create_task(self.birdnet.periodic_sync_loop(900.0)))
+        self._bg_tasks.append(asyncio.create_task(self._live_cache_loop()))
         self._bg_tasks.append(asyncio.create_task(self._prune_loop()))
 
         ingress_runner = web.AppRunner(self.build_ingress_app())

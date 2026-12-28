@@ -201,10 +201,10 @@ $('mDelete').onclick = async () => {
 };
 
 // ---------------- Nest ROI Canvas Editor (Select, Move, 8-Handle Resize, Draw) ----------------
-function loadLiveFrame() {
+function loadLiveFrame(fresh = false) {
   const img = $('liveImg');
   img.onload = () => drawZones();
-  img.src = `api/live.jpg?t=${Date.now()}`;
+  img.src = `api/live.jpg?${fresh ? 'fresh=1&' : ''}t=${Date.now()}`;
 }
 
 function zoneHandles(z, w, h) {
@@ -429,7 +429,7 @@ function renderZoneList() {
   });
 }
 
-$('btnReloadLive').onclick = loadLiveFrame;
+$('btnReloadLive').onclick = () => loadLiveFrame(true);
 $('btnSaveZones').onclick = async () => {
   await api('api/zones', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ zones: state.zones }) });
   state.zonesDirty = false;
