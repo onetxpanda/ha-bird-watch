@@ -2,49 +2,54 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="theme-color" content="#0b1017"/>
 <title>Bird Watch</title>
 <style>
   :root {
+    color-scheme: dark;
     --bg:#0b1017; --panel:#121925; --panel2:#182233; --border:#26344a;
     --text:#e8eef7; --muted:#8ea0ba; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444;
   }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13.5px}
-  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20}
-  .brand{display:flex;align-items:center;gap:10px}
-  .brand h1{margin:0;font-size:17px;font-weight:700}
-  .ver{font-size:11px;color:var(--muted);background:var(--panel2);padding:2px 7px;border-radius:99px;border:1px solid var(--border)}
-  nav{display:flex;gap:6px;flex-wrap:wrap}
-  .tab{padding:7px 13px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted);font-weight:600;cursor:pointer;font-size:12.5px}
+  html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13.5px;overflow-x:hidden;-webkit-text-size-adjust:100%}
+  header{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:8px;min-width:0}
+  .brand h1{margin:0;font-size:17px;font-weight:700;white-space:nowrap}
+  .ver{font-size:11px;color:var(--muted);background:var(--panel2);padding:2px 7px;border-radius:99px;border:1px solid var(--border);white-space:nowrap}
+  nav{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;scrollbar-width:none}
+  nav::-webkit-scrollbar{display:none}
+  .tab{padding:8px 13px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted);font-weight:600;cursor:pointer;font-size:13px;white-space:nowrap;flex:0 0 auto;-webkit-tap-highlight-color:transparent}
   .tab:hover{color:var(--text);border-color:#455d82}
   .tab.active{background:var(--accent);border-color:var(--accent);color:#04121f}
-  .pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .pill{font-size:11.5px;padding:3px 9px;border-radius:99px;border:1px solid var(--border);background:var(--panel2);color:var(--muted)}
+  .pills{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .pill{font-size:11.5px;padding:3px 9px;border-radius:99px;border:1px solid var(--border);background:var(--panel2);color:var(--muted);white-space:nowrap}
   .pill.ok{border-color:rgba(34,197,94,.45);color:#86efac;background:rgba(34,197,94,.12)}
   .pill.warn{border-color:rgba(245,158,11,.45);color:#fcd34d;background:rgba(245,158,11,.12)}
-  main{max-width:1360px;margin:0 auto;padding:16px 18px}
+  main{max-width:1360px;margin:0 auto;padding:14px 16px calc(24px + env(safe-area-inset-bottom,0px))}
+  .err-banner{display:none;margin-bottom:12px;padding:10px 12px;border-radius:9px;border:1px solid rgba(239,68,68,.45);background:rgba(127,29,29,.28);color:#fecaca;font-size:12.5px;align-items:center;justify-content:space-between;gap:10px}
+  .err-banner.show{display:flex}
   .view{display:none}.view.active{display:block}
-  .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:16px}
-  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
-  .kpi .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
-  .kpi .val{font-size:22px;font-weight:700;margin-top:4px}
+  .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:11px 13px;min-width:0}
+  .kpi .lbl{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  .kpi .val{font-size:21px;font-weight:700;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
   .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  select,input[type=text],input[type=number]{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:6px 9px;font-size:12.5px}
-  .btn{padding:7px 12px;border-radius:8px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  select,input[type=text],input[type=number]{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 10px;font-size:13px;max-width:100%}
+  .btn{padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;-webkit-tap-highlight-color:transparent}
   .btn:hover{border-color:var(--accent);background:#1f2d45}
   .btn.primary{background:var(--accent);border-color:var(--accent);color:#04121f}
   .btn.danger{border-color:rgba(239,68,68,.5);color:#fca5a5}
-  .btn.sm{padding:4px 8px;font-size:11.5px;border-radius:6px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+  .btn.sm{padding:6px 10px;font-size:12px;border-radius:6px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
   .thumb-wrap{position:relative;aspect-ratio:16/10;background:#070a10;overflow:hidden;cursor:pointer}
   .thumb-wrap img{width:100%;height:100%;object-fit:cover;display:block}
-  .thumb-badges{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;pointer-events:none}
-  .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(9,13,20,.82);border:1px solid rgba(255,255,255,.15);color:#fff;backdrop-filter:blur(4px)}
-  .badge.audio{background:rgba(34,197,94,.88);color:#031b0b;border-color:#4ade80}
-  .badge.manual{background:rgba(56,189,248,.9);color:#041322;border-color:#7dd3fc}
+  .thumb-badges{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;pointer-events:none;flex-wrap:wrap}
+  .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(9,13,20,.9);border:1px solid rgba(255,255,255,.16);color:#fff}
+  .badge.audio{background:rgba(34,197,94,.92);color:#031b0b;border-color:#4ade80}
+  .badge.manual{background:rgba(56,189,248,.92);color:#041322;border-color:#7dd3fc}
   .cbody{padding:11px 13px;display:flex;flex-direction:column;gap:7px;flex:1}
   .sp-name{font-size:15px;font-weight:700}
   .sp-sci{font-size:11.5px;color:var(--muted);font-style:italic}
@@ -52,34 +57,53 @@
   .top3{font-size:11.5px;color:#b8c7df;background:var(--panel2);border-radius:7px;padding:6px 8px;display:flex;flex-direction:column;gap:3px}
   .top3-row{display:flex;justify-content:space-between;gap:6px}
   .cfoot{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
-  .panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:13px;min-width:0;max-width:100%}
   .roi-layout{display:grid;grid-template-columns:1fr 330px;gap:14px}
   @media(max-width:960px){.roi-layout{grid-template-columns:1fr}}
-  .canvas-wrap{position:relative;background:#05080d;border-radius:10px;overflow:hidden;border:1px solid var(--border);user-select:none}
-  .canvas-wrap img{width:100%;display:block}
-  .canvas-wrap canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+  .canvas-wrap{position:relative;background:#05080d;border-radius:10px;overflow:hidden;border:1px solid var(--border);user-select:none;-webkit-user-select:none;aspect-ratio:16/9}
+  .canvas-wrap img{width:100%;height:100%;object-fit:contain;display:block}
+  .canvas-wrap canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
   .zone-item{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}
-  .zone-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+  .zone-head{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+  .table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
   table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}
-  th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap}
   .two-col{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}
   @media(max-width:960px){.two-col{grid-template-columns:1fr}}
-  pre.cmd{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;overflow-x:auto;font-size:12px;color:#7dd3fc;margin:8px 0}
-  .modal-bg{position:fixed;inset:0;background:rgba(4,7,12,.82);display:none;align-items:center;justify-content:center;z-index:100;padding:16px}
+  pre.cmd{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;overflow-x:auto;font-size:12px;color:#7dd3fc;margin:8px 0;max-width:100%}
+  .modal-bg{position:fixed;inset:0;background:rgba(4,7,12,.86);display:none;align-items:center;justify-content:center;z-index:100;padding:12px}
   .modal-bg.open{display:flex}
-  .modal{background:var(--panel);border:1px solid var(--border);border-radius:12px;max-width:980px;width:100%;max-height:92vh;overflow-y:auto;padding:16px}
+  .modal{background:var(--panel);border:1px solid var(--border);border-radius:12px;max-width:980px;width:100%;max-height:92vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px}
   .modal-media{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
   @media(max-width:760px){.modal-media{grid-template-columns:1fr}}
   .modal-media img,.modal-media video{width:100%;border-radius:8px;border:1px solid var(--border);background:#000}
-  .empty{text-align:center;padding:42px 20px;color:var(--muted);background:var(--panel);border:1px dashed var(--border);border-radius:12px}
+  .empty{text-align:center;padding:36px 18px;color:var(--muted);background:var(--panel);border:1px dashed var(--border);border-radius:12px}
+
+  @media(max-width:720px){
+    header{padding:10px 12px;gap:8px}
+    .brand{width:100%;justify-content:space-between}
+    nav{width:100%}
+    .pills{width:100%}
+    .pill{font-size:11px;padding:2px 8px}
+    main{padding:10px 10px calc(24px + env(safe-area-inset-bottom,0px))}
+    .kpi-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .kpi:last-child{grid-column:1/-1}
+    .kpi .val{font-size:19px}
+    .toolbar{gap:8px}
+    .filters{width:100%}
+    select,input[type=text],input[type=number]{font-size:16px;padding:8px 10px}
+    .filters select,.filters input[type=text]{flex:1 1 140px}
+    .panel{padding:11px}
+    th,td{padding:7px 7px;font-size:12px}
+  }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
     <h1>Bird Watch</h1>
-    <span class="ver" id="verBadge">v0.1.0</span>
+    <span class="ver" id="verBadge">v0.2.1</span>
   </div>
   <nav>
     <button class="tab active" data-tab="sightings">Sightings</button>
@@ -95,9 +119,20 @@
 </header>
 
 <main>
+  <div id="errBanner" class="err-banner">
+    <span id="errText"></span>
+    <button class="btn sm" id="btnRetryErr">Retry</button>
+  </div>
+
   <!-- SIGHTINGS TAB -->
   <section id="tab-sightings" class="view active">
-    <div class="kpi-row" id="kpiRow"></div>
+    <div class="kpi-row" id="kpiRow">
+      <div class="kpi"><div class="lbl">Visits Today</div><div class="val">0</div></div>
+      <div class="kpi"><div class="lbl">Species Today</div><div class="val">0</div></div>
+      <div class="kpi"><div class="lbl">Total Sightings</div><div class="val">0</div></div>
+      <div class="kpi"><div class="lbl">Audio-Confirmed</div><div class="val">0</div></div>
+      <div class="kpi"><div class="lbl">Last Seen</div><div class="val" style="font-size:15px">—</div></div>
+    </div>
     <div class="toolbar">
       <div class="filters">
         <select id="fZone"><option value="">All Zones</option></select>
@@ -130,11 +165,11 @@
           </div>
         </div>
         <div class="canvas-wrap" id="roiWrap">
-          <img id="liveImg" alt="Live camera frame"/>
+          <img id="liveImg" alt="Live camera frame" decoding="async"/>
           <canvas id="roiCanvas"></canvas>
         </div>
         <div style="font-size:11.5px;color:var(--muted);margin-top:8px">
-          Click a box to select it, drag inside to move, drag corners/edges to resize, or drag empty space to draw a new zone. Green boxes are cropped at native 4K resolution; red boxes are masked out of the full-frame pass.
+          Tap or click a box to select it, drag inside to move, drag corners/edges to resize, or drag empty space to draw a new zone. Green boxes are cropped at native 4K resolution; red boxes are masked out of the full-frame pass.
         </div>
       </div>
       <div class="panel">
@@ -155,10 +190,12 @@
         <div class="toolbar">
           <div style="font-weight:700">Visual Species Breakdown</div>
         </div>
-        <table>
-          <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio</th><th>Learned</th><th>Best Conf</th></tr></thead>
-          <tbody id="speciesStatsBody"></tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Species</th><th>Visits</th><th>Today</th><th>Audio</th><th>Learned</th><th>Best Conf</th></tr></thead>
+            <tbody id="speciesStatsBody"></tbody>
+          </table>
+        </div>
 
         <div class="toolbar" style="margin-top:18px">
           <div style="font-weight:700">BioCLIP-2 Local Species Checklist (<span id="chkCount">0</span>)</div>
@@ -169,7 +206,7 @@
           <input id="addSci" type="text" placeholder="Scientific name (optional)" style="flex:1"/>
           <button class="btn primary sm" id="btnAddSpecies">Add</button>
         </div>
-        <div style="max-height:360px;overflow-y:auto">
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto">
           <table>
             <thead><tr><th>Use</th><th>Common Name</th><th>Scientific Name</th><th>Source</th><th>Audio</th></tr></thead>
             <tbody id="checklistBody"></tbody>
@@ -182,7 +219,7 @@
           <div style="font-weight:700">Recent BirdNET-Go Audio Detections (1h)</div>
           <button class="btn sm" id="btnRefreshAudio">Refresh</button>
         </div>
-        <div style="max-height:600px;overflow-y:auto">
+        <div class="table-wrap" style="max-height:600px;overflow-y:auto">
           <table>
             <thead><tr><th>Time</th><th>Species</th><th>Conf</th><th>Mic</th></tr></thead>
             <tbody id="audioBody"></tbody>
@@ -212,10 +249,12 @@
         <div style="font-weight:700">Paired Workers</div>
         <button class="btn sm" id="btnRefreshWorkers">Refresh</button>
       </div>
-      <table>
-        <thead><tr><th>Name / Host</th><th>Status</th><th>Device / Arbiter</th><th>Version</th><th>Frames / Visits</th><th></th></tr></thead>
-        <tbody id="workerBody"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name / Host</th><th>Status</th><th>Device / Arbiter</th><th>Version</th><th>Frames / Visits</th><th></th></tr></thead>
+          <tbody id="workerBody"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 </main>
@@ -234,7 +273,7 @@
     <div class="panel" style="background:var(--panel2);margin-top:8px">
       <div style="font-weight:600;margin-bottom:8px">Correct / Relabel Species</div>
       <div class="filters">
-        <input id="mSpeciesInput" list="speciesDatalist" type="text" placeholder="Choose or type species..." style="min-width:240px;flex:1"/>
+        <input id="mSpeciesInput" list="speciesDatalist" type="text" placeholder="Choose or type species..." style="min-width:200px;flex:1"/>
         <datalist id="speciesDatalist"></datalist>
         <button class="btn primary sm" id="mSaveLabel">Save &amp; Learn</button>
         <button class="btn sm" id="mConfirm">Confirm ✓</button>

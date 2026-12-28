@@ -3,40 +3,61 @@ const state = {
   sightings: [],
   zones: [],
   species: [],
+  speciesLoaded: false,
+  activeTab: 'sightings',
   activeSighting: null,
   selectedZone: -1,
   dragOp: null,
   zonesDirty: false,
+  sigSightings: '',
+  sigWorkers: '',
+  sigZones: '',
+  sigKpi: '',
+  busyPoll: false,
 };
 
 const $ = id => document.getElementById(id);
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit' }) : '—';
 const pct = v => `${Math.round((Number(v) || 0) * 100)}%`;
 
+function showErr(msg) {
+  const b = $('errBanner');
+  if (!msg) { b.classList.remove('show'); return; }
+  $('errText').textContent = msg;
+  b.classList.add('show');
+}
+
 async function api(path, opts = {}) {
-  const r = await fetch(path, opts);
-  const txt = await r.text();
-  let data = null;
-  try { data = JSON.parse(txt); } catch { data = { raw: txt }; }
-  if (!r.ok) throw new Error(data?.error || `HTTP ${r.status}`);
-  return data;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 10000);
+  try {
+    const r = await fetch(path, { ...opts, signal: ctrl.signal, cache: 'no-store' });
+    const txt = await r.text();
+    let data = null;
+    try { data = JSON.parse(txt); } catch { data = { raw: txt }; }
+    if (!r.ok) throw new Error(data?.error || `HTTP ${r.status}`);
+    showErr('');
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Tabs
 document.querySelectorAll('.tab').forEach(btn => {
   btn.onclick = () => {
+    state.activeTab = btn.dataset.tab;
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
     document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'tab-' + btn.dataset.tab));
-    if (btn.dataset.tab === 'zones') loadLiveFrame();
-    if (btn.dataset.tab === 'species') { loadSpecies(); loadAudio(); }
-    if (btn.dataset.tab === 'worker') loadOverview();
+    if (btn.dataset.tab === 'zones') loadLiveFrame(false);
+    if (btn.dataset.tab === 'species') { loadSpecies().catch(e => showErr(e.message)); loadAudio().catch(() => {}); }
+    if (btn.dataset.tab === 'worker') loadOverview().catch(e => showErr(e.message));
   };
 });
 
 async function loadOverview() {
   const ov = await api('api/overview');
   state.overview = ov;
-  if (!state.zonesDirty) state.zones = ov.zones || [];
   $('verBadge').textContent = 'v' + ov.version;
 
   const onlineW = (ov.workers || []).filter(w => w.online);
@@ -56,12 +77,27 @@ async function loadOverview() {
   pm.textContent = ov.mqtt?.connected ? 'MQTT: connected' : 'MQTT: offline';
   pm.className = ov.mqtt?.connected ? 'pill ok' : 'pill warn';
 
-  renderKpis(ov.stats);
-  renderZoneFilter();
-  renderWorkers(ov.workers || []);
+  const kpiSig = JSON.stringify(ov.stats || {});
+  if (kpiSig !== state.sigKpi) {
+    state.sigKpi = kpiSig;
+    renderKpis(ov.stats);
+  }
+
+  const wSig = JSON.stringify(ov.workers || []);
+  if (wSig !== state.sigWorkers) {
+    state.sigWorkers = wSig;
+    renderWorkers(ov.workers || []);
+  }
+
   if (!state.zonesDirty) {
-    renderZoneList();
-    drawZones();
+    const zSig = JSON.stringify(ov.zones || []);
+    if (zSig !== state.sigZones) {
+      state.sigZones = zSig;
+      state.zones = ov.zones || [];
+      renderZoneFilter();
+      renderZoneList();
+      if (state.activeTab === 'zones') drawZones();
+    }
   }
 }
 
@@ -84,20 +120,24 @@ function renderZoneFilter() {
   sel.value = cur;
 }
 
-async function loadSightings() {
+async function loadSightings(force = false) {
   const q = new URLSearchParams();
   if ($('fZone').value) q.set('zone_id', $('fZone').value);
   if ($('fSpecies').value) q.set('species', $('fSpecies').value);
   if ($('fShowFp').checked) q.set('include_fp', '1');
   const d = await api('api/sightings?' + q.toString());
-  state.sightings = d.sightings || [];
+  const list = d.sightings || [];
 
-  // Populate species filter from stats
   const spSel = $('fSpecies');
   const curSp = spSel.value;
   const spp = (state.overview?.stats?.species_breakdown || []).map(x => x.sp);
   spSel.innerHTML = '<option value="">All Species</option>' + spp.map(s => `<option value="${s}">${s}</option>`).join('');
   spSel.value = curSp;
+
+  const sig = JSON.stringify([list, $('fZone').value, $('fSpecies').value, $('fShowFp').checked]);
+  if (!force && sig === state.sigSightings) return;
+  state.sigSightings = sig;
+  state.sightings = list;
 
   const grid = $('sightingGrid');
   if (!state.sightings.length) {
@@ -114,7 +154,7 @@ async function loadSightings() {
     return `
       <div class="card">
         <div class="thumb-wrap" data-sid="${s.id}">
-          ${img ? `<img src="${img}" loading="lazy"/>` : ''}
+          ${img ? `<img src="${img}" loading="lazy" decoding="async"/>` : ''}
           <div class="thumb-badges">
             <span class="badge">${s.zone_name || 'Porch'}</span>
             <span style="display:flex;gap:4px">
@@ -151,18 +191,22 @@ async function loadSightings() {
   });
   grid.querySelectorAll('[data-verify]').forEach(el => {
     el.onclick = async () => {
-      await api(`api/sightings/${el.dataset.verify}`, {
-        method: 'PATCH', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ verified: true })
-      });
-      await loadAll();
+      try {
+        await api(`api/sightings/${el.dataset.verify}`, {
+          method: 'PATCH', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ verified: true })
+        });
+        await loadAll(true);
+      } catch (e) { showErr(e.message); }
     };
   });
   grid.querySelectorAll('[data-del]').forEach(el => {
     el.onclick = async () => {
       if (!confirm('Delete this sighting?')) return;
-      await api(`api/sightings/${el.dataset.del}`, { method: 'DELETE' });
-      await loadAll();
+      try {
+        await api(`api/sightings/${el.dataset.del}`, { method: 'DELETE' });
+        await loadAll(true);
+      } catch (e) { showErr(e.message); }
     };
   });
 }
@@ -170,12 +214,13 @@ async function loadSightings() {
 function openModal(sid) {
   const s = state.sightings.find(x => x.id === sid);
   if (!s) return;
+  if (!state.speciesLoaded) loadSpecies().catch(() => {});
   state.activeSighting = s;
   $('mTitle').textContent = `${s.effective_species} — ${s.zone_name || 'Porch'}`;
   $('mSub').textContent = `${fmtTime(s.ts)} · Visual ${pct(s.visual_confidence)} · Fused ${pct(s.fused_confidence)} · YOLO ${pct(s.yolo_confidence)}${s.audio_confirmed ? ` · Audio ✓ (${s.audio_source}, Δ${s.audio_delta_s}s)` : ''}`;
   const blocks = [];
-  if (s.crop_path) blocks.push(`<div><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Native 4K Crop</div><img src="media/${s.crop_path}"/></div>`);
-  if (s.full_path) blocks.push(`<div><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Full Frame</div><img src="media/${s.full_path}"/></div>`);
+  if (s.crop_path) blocks.push(`<div><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Native 4K Crop</div><img src="media/${s.crop_path}" decoding="async"/></div>`);
+  if (s.full_path) blocks.push(`<div><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Full Frame</div><img src="media/${s.full_path}" decoding="async"/></div>`);
   if (s.clip_path) blocks.push(`<div style="grid-column:1/-1"><div style="font-size:11px;color:var(--muted);margin-bottom:4px">Visit Clip</div><video src="media/${s.clip_path}" controls autoplay loop muted playsinline></video></div>`);
   $('mMedia').innerHTML = blocks.join('');
   $('mSpeciesInput').value = s.manual_species || s.species || '';
@@ -188,43 +233,51 @@ $('mClose').onclick = () => $('detailModal').classList.remove('open');
 $('detailModal').onclick = e => { if (e.target.id === 'detailModal') $('detailModal').classList.remove('open'); };
 $('mSaveLabel').onclick = async () => {
   if (!state.activeSighting) return;
-  await api(`api/sightings/${state.activeSighting.id}`, {
-    method: 'PATCH', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ manual_species: $('mSpeciesInput').value.trim(), verified: true, false_positive: false })
-  });
-  $('detailModal').classList.remove('open');
-  await loadAll();
+  try {
+    await api(`api/sightings/${state.activeSighting.id}`, {
+      method: 'PATCH', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ manual_species: $('mSpeciesInput').value.trim(), verified: true, false_positive: false })
+    });
+    $('detailModal').classList.remove('open');
+    await loadAll(true);
+  } catch (e) { showErr(e.message); }
 };
 $('mConfirm').onclick = async () => {
   if (!state.activeSighting) return;
-  await api(`api/sightings/${state.activeSighting.id}`, {
-    method: 'PATCH', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ verified: !state.activeSighting.verified, false_positive: false })
-  });
-  $('detailModal').classList.remove('open');
-  await loadAll();
+  try {
+    await api(`api/sightings/${state.activeSighting.id}`, {
+      method: 'PATCH', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ verified: !state.activeSighting.verified, false_positive: false })
+    });
+    $('detailModal').classList.remove('open');
+    await loadAll(true);
+  } catch (e) { showErr(e.message); }
 };
 $('mToggleFp').onclick = async () => {
   if (!state.activeSighting) return;
-  await api(`api/sightings/${state.activeSighting.id}`, {
-    method: 'PATCH', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ false_positive: !state.activeSighting.false_positive })
-  });
-  $('detailModal').classList.remove('open');
-  await loadAll();
+  try {
+    await api(`api/sightings/${state.activeSighting.id}`, {
+      method: 'PATCH', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ false_positive: !state.activeSighting.false_positive })
+    });
+    $('detailModal').classList.remove('open');
+    await loadAll(true);
+  } catch (e) { showErr(e.message); }
 };
 $('mDelete').onclick = async () => {
   if (!state.activeSighting || !confirm('Delete sighting?')) return;
-  await api(`api/sightings/${state.activeSighting.id}`, { method: 'DELETE' });
-  $('detailModal').classList.remove('open');
-  await loadAll();
+  try {
+    await api(`api/sightings/${state.activeSighting.id}`, { method: 'DELETE' });
+    $('detailModal').classList.remove('open');
+    await loadAll(true);
+  } catch (e) { showErr(e.message); }
 };
 
-// ---------------- Nest ROI Canvas Editor (Select, Move, 8-Handle Resize, Draw) ----------------
+// ---------------- Nest ROI Canvas Editor (Touch + Mouse Pointer Events) ----------------
 function loadLiveFrame(fresh = false) {
   const img = $('liveImg');
   img.onload = () => drawZones();
-  img.src = `api/live.jpg?${fresh ? 'fresh=1&' : ''}t=${Date.now()}`;
+  img.src = `api/live.jpg?preview=1&${fresh ? 'fresh=1&' : ''}t=${Date.now()}`;
 }
 
 function zoneHandles(z, w, h) {
@@ -243,8 +296,7 @@ function zoneHandles(z, w, h) {
   ];
 }
 
-function hitTestZones(px, py, w, h) {
-  // Check selected zone handles first, then all other zone handles
+function hitTestZones(px, py, w, h, hitRadius = 10) {
   const order = [];
   if (state.selectedZone >= 0 && state.selectedZone < state.zones.length) order.push(state.selectedZone);
   for (let i = state.zones.length - 1; i >= 0; i--) if (i !== state.selectedZone) order.push(i);
@@ -252,7 +304,7 @@ function hitTestZones(px, py, w, h) {
   for (const idx of order) {
     const hs = zoneHandles(state.zones[idx], w, h);
     for (const hd of hs) {
-      if (Math.hypot(px - hd.x, py - hd.y) <= 9) return { type: 'resize', idx, handle: hd.id, cur: hd.cur };
+      if (Math.hypot(px - hd.x, py - hd.y) <= hitRadius) return { type: 'resize', idx, handle: hd.id, cur: hd.cur };
     }
   }
   for (const idx of order) {
@@ -267,9 +319,11 @@ function hitTestZones(px, py, w, h) {
 function drawZones(previewRect = null) {
   const img = $('liveImg');
   const cv = $('roiCanvas');
-  if (!img.clientWidth || !img.clientHeight) return;
-  cv.width = img.clientWidth;
-  cv.height = img.clientHeight;
+  const cw = Math.round(img.clientWidth || 0);
+  const ch = Math.round(img.clientHeight || 0);
+  if (!cw || !ch) return;
+  if (cv.width !== cw) cv.width = cw;
+  if (cv.height !== ch) cv.height = ch;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cv.width, cv.height);
 
@@ -296,12 +350,11 @@ function drawZones(previewRect = null) {
     ctx.fillStyle = '#fff';
     ctx.fillText(label, x + 5, Math.max(13, y - 6));
 
-    // Draw 8 crisp resize handles on selected zone (and subtle corner dots on others)
     if (!dashed && idx >= 0) {
       const hs = zoneHandles(z, cv.width, cv.height);
       for (const hd of hs) {
         if (!isSel && hd.id.length === 1) continue;
-        const r = isSel ? 5 : 3.5;
+        const r = isSel ? 5.5 : 3.5;
         ctx.fillStyle = isSel ? '#ffffff' : 'rgba(255,255,255,0.75)';
         ctx.strokeStyle = isSel ? '#0284c7' : (isEx ? '#b91c1c' : '#15803d');
         ctx.lineWidth = 1.5;
@@ -319,35 +372,41 @@ function drawZones(previewRect = null) {
 }
 
 const roiCanvas = $('roiCanvas');
-roiCanvas.onmousedown = e => {
+roiCanvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  try { roiCanvas.setPointerCapture(e.pointerId); } catch {}
   const r = roiCanvas.getBoundingClientRect();
   const px = e.clientX - r.left, py = e.clientY - r.top;
-  const hit = hitTestZones(px, py, r.width, r.height);
+  const hitR = e.pointerType === 'touch' ? 20 : 10;
+  const hit = hitTestZones(px, py, r.width, r.height, hitR);
   const pctX = Math.max(0, Math.min(100, (px / r.width) * 100));
   const pctY = Math.max(0, Math.min(100, (py / r.height) * 100));
   if (hit.type === 'resize' || hit.type === 'move') {
     state.selectedZone = hit.idx;
     const z = state.zones[hit.idx];
-    state.dragOp = { ...hit, startX: pctX, startY: pctY, orig: { x1: z.x1, y1: z.y1, x2: z.x2, y2: z.y2 } };
+    state.dragOp = { ...hit, pointerId: e.pointerId, startX: pctX, startY: pctY, orig: { x1: z.x1, y1: z.y1, x2: z.x2, y2: z.y2 } };
     renderZoneList();
     drawZones();
   } else {
     state.selectedZone = -1;
-    state.dragOp = { type: 'draw', startX: pctX, startY: pctY };
+    state.dragOp = { type: 'draw', pointerId: e.pointerId, startX: pctX, startY: pctY };
     renderZoneList();
   }
-};
+});
 
-roiCanvas.onmousemove = e => {
+roiCanvas.addEventListener('pointermove', e => {
   const r = roiCanvas.getBoundingClientRect();
   const px = e.clientX - r.left, py = e.clientY - r.top;
   const pctX = Math.max(0, Math.min(100, (px / r.width) * 100));
   const pctY = Math.max(0, Math.min(100, (py / r.height) * 100));
 
   if (!state.dragOp) {
-    roiCanvas.style.cursor = hitTestZones(px, py, r.width, r.height).cur;
+    if (e.pointerType !== 'touch') {
+      roiCanvas.style.cursor = hitTestZones(px, py, r.width, r.height, 10).cur;
+    }
     return;
   }
+  e.preventDefault();
   const op = state.dragOp;
   if (op.type === 'draw') {
     drawZones({
@@ -377,12 +436,13 @@ roiCanvas.onmousemove = e => {
   }
   state.zonesDirty = true;
   drawZones();
-};
+});
 
-window.addEventListener('mouseup', e => {
+function finishDrag(e) {
   if (!state.dragOp) return;
   const op = state.dragOp;
   state.dragOp = null;
+  try { roiCanvas.releasePointerCapture(e.pointerId); } catch {}
   if (op.type === 'draw') {
     const r = roiCanvas.getBoundingClientRect();
     const pctX = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100));
@@ -400,13 +460,15 @@ window.addEventListener('mouseup', e => {
       });
       state.selectedZone = state.zones.length - 1;
       state.zonesDirty = true;
+      renderZoneList();
+      drawZones();
+      return;
     }
   }
-  if (!state.zonesDirty) {
-    renderZoneList();
-    drawZones();
-  }
-});
+  drawZones();
+}
+roiCanvas.addEventListener('pointerup', finishDrag);
+roiCanvas.addEventListener('pointercancel', finishDrag);
 
 function renderZoneList() {
   const el = $('zoneList');
@@ -451,17 +513,21 @@ function renderZoneList() {
 
 $('btnReloadLive').onclick = () => loadLiveFrame(true);
 $('btnSaveZones').onclick = async () => {
-  await api('api/zones', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ zones: state.zones }) });
-  state.zonesDirty = false;
-  $('zoneMsg').textContent = 'Saved — worker & HA MQTT zones updated!';
-  setTimeout(() => $('zoneMsg').textContent = '', 3500);
-  await loadOverview();
+  try {
+    await api('api/zones', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ zones: state.zones }) });
+    state.zonesDirty = false;
+    state.sigZones = '';
+    $('zoneMsg').textContent = 'Saved — worker & HA MQTT zones updated!';
+    setTimeout(() => $('zoneMsg').textContent = '', 3500);
+    await loadOverview();
+  } catch (e) { showErr(e.message); }
 };
 
 // ---------------- Species & Audio ----------------
 async function loadSpecies() {
   const [sp, st] = await Promise.all([api('api/species'), api('api/stats')]);
   state.species = sp.species || [];
+  state.speciesLoaded = true;
   $('chkCount').textContent = state.species.filter(s => s.enabled).length + ' / ' + state.species.length;
   $('speciesDatalist').innerHTML = state.species.map(s => `<option value="${s.common_name}">`).join('');
 
@@ -481,9 +547,11 @@ async function loadSpecies() {
     </tr>`).join('');
   $('checklistBody').querySelectorAll('[data-spen]').forEach(c => {
     c.onchange = async () => {
-      state.species[c.dataset.spen].enabled = c.checked;
-      await api('api/species', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ species: state.species }) });
-      $('chkCount').textContent = state.species.filter(s => s.enabled).length + ' / ' + state.species.length;
+      try {
+        state.species[c.dataset.spen].enabled = c.checked;
+        await api('api/species', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ species: state.species }) });
+        $('chkCount').textContent = state.species.filter(s => s.enabled).length + ' / ' + state.species.length;
+      } catch (e) { showErr(e.message); }
     };
   });
 }
@@ -492,15 +560,19 @@ $('btnAddSpecies').onclick = async () => {
   const c = $('addCommon').value.trim();
   const sc = $('addSci').value.trim();
   if (!c) return;
-  state.species.unshift({ common_name: c, scientific_name: sc, source: 'user', enabled: true, audio_count: 0 });
-  await api('api/species', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ species: state.species }) });
-  $('addCommon').value = ''; $('addSci').value = '';
-  await loadSpecies();
+  try {
+    state.species.unshift({ common_name: c, scientific_name: sc, source: 'user', enabled: true, audio_count: 0 });
+    await api('api/species', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ species: state.species }) });
+    $('addCommon').value = ''; $('addSci').value = '';
+    await loadSpecies();
+  } catch (e) { showErr(e.message); }
 };
 $('btnSyncBirdnet').onclick = async () => {
-  await api('api/species/sync', { method: 'POST' });
-  await loadSpecies();
-  await loadOverview();
+  try {
+    await api('api/species/sync', { method: 'POST' });
+    await loadSpecies();
+    await loadOverview();
+  } catch (e) { showErr(e.message); }
 };
 
 async function loadAudio() {
@@ -526,30 +598,47 @@ function renderWorkers(workers) {
   $('workerBody').querySelectorAll('[data-wdel]').forEach(b => {
     b.onclick = async () => {
       if (!confirm('Remove worker?')) return;
-      await api(`api/workers/${b.dataset.wdel}`, { method: 'DELETE' });
-      await loadOverview();
+      try {
+        await api(`api/workers/${b.dataset.wdel}`, { method: 'DELETE' });
+        await loadOverview();
+      } catch (e) { showErr(e.message); }
     };
   });
 }
 
 $('btnPair').onclick = async () => {
-  const res = await api('api/workers/pair', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: 'GPU Worker' }) });
-  $('pairCmd').textContent = res.install_command;
-  $('pairBox').style.display = 'block';
+  try {
+    const res = await api('api/workers/pair', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: 'GPU Worker' }) });
+    $('pairCmd').textContent = res.install_command;
+    $('pairBox').style.display = 'block';
+  } catch (e) { showErr(e.message); }
 };
-$('btnRefresh').onclick = loadAll;
-$('btnRefreshAudio').onclick = loadAudio;
-$('btnRefreshWorkers').onclick = loadOverview;
-$('fZone').onchange = loadSightings;
-$('fSpecies').onchange = loadSightings;
-$('fShowFp').onchange = loadSightings;
-window.addEventListener('resize', () => drawZones());
+$('btnRefresh').onclick = () => loadAll(true);
+$('btnRetryErr').onclick = () => loadAll(true);
+$('btnRefreshAudio').onclick = () => loadAudio().catch(e => showErr(e.message));
+$('btnRefreshWorkers').onclick = () => loadOverview().catch(e => showErr(e.message));
+$('fZone').onchange = () => loadSightings(true).catch(e => showErr(e.message));
+$('fSpecies').onchange = () => loadSightings(true).catch(e => showErr(e.message));
+$('fShowFp').onchange = () => loadSightings(true).catch(e => showErr(e.message));
+window.addEventListener('resize', () => { if (state.activeTab === 'zones') drawZones(); });
 
-async function loadAll() {
-  await loadOverview();
-  await loadSightings();
-  await loadSpecies();
+async function loadAll(force = false) {
+  if (state.busyPoll) return;
+  state.busyPoll = true;
+  try {
+    const res = await Promise.allSettled([loadOverview(), loadSightings(force)]);
+    const failed = res.find(r => r.status === 'rejected');
+    if (failed) showErr(failed.reason?.message || 'Failed to load data');
+  } finally {
+    state.busyPoll = false;
+  }
 }
 
-loadAll();
-setInterval(() => { loadOverview(); loadSightings(); }, 15000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) loadAll(false);
+});
+
+loadAll(true);
+setInterval(() => {
+  if (!document.hidden) loadAll(false);
+}, 15000);

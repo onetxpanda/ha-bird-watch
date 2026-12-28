@@ -107,6 +107,7 @@ class BirdWatchApp:
         self._host_ip = _supervisor_host_ip() or "homeassistant.local"
         self._bg_tasks: list[asyncio.Task[Any]] = []
         self._live_jpg: bytes | None = None
+        self._live_jpg_preview: bytes | None = None
         self._live_jpg_ts: float = 0.0
         self._live_lock = asyncio.Lock()
 
@@ -214,6 +215,28 @@ class BirdWatchApp:
             }
         )
 
+    @staticmethod
+    def _make_preview_jpg(raw_4k: bytes, max_w: int = 1280) -> bytes:
+        from PIL import Image
+        with Image.open(io.BytesIO(raw_4k)) as im:
+            im = im.convert("RGB")
+            if im.width > max_w:
+                new_h = max(1, int(round(im.height * (max_w / im.width))))
+                im = im.resize((max_w, new_h), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=82, optimize=True)
+            return buf.getvalue()
+
+    async def _set_live_4k(self, body: bytes) -> bytes:
+        self._live_jpg = body
+        self._live_jpg_ts = time.time()
+        try:
+            self._live_jpg_preview = await asyncio.to_thread(self._make_preview_jpg, body, 1280)
+        except Exception as exc:
+            log.debug("Preview resize failed: %s", exc)
+            self._live_jpg_preview = body
+        return body
+
     async def _fetch_live_4k(self) -> bytes | None:
         """Fetch a native full-res frame from stream_name only (never sub stream)."""
         async with self._live_lock:
@@ -226,9 +249,7 @@ class BirdWatchApp:
                         if r.status == 200:
                             body = await r.read()
                             if len(body) > 1000:
-                                self._live_jpg = body
-                                self._live_jpg_ts = time.time()
-                                return body
+                                return await self._set_live_4k(body)
             except Exception as exc:
                 log.debug("go2rtc snapshot failed for %s: %s", stream, exc)
             # Fallback: single frame via ffmpeg from main RTSP restream (never sub)
@@ -243,9 +264,7 @@ class BirdWatchApp:
                 )
                 out, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
                 if proc.returncode == 0 and len(out) > 1000:
-                    self._live_jpg = out
-                    self._live_jpg_ts = time.time()
-                    return out
+                    return await self._set_live_4k(out)
             except Exception as exc:
                 log.warning("Live JPEG fallback failed: %s", exc)
             return self._live_jpg
@@ -260,15 +279,18 @@ class BirdWatchApp:
 
     async def _api_live_jpg(self, request: web.Request) -> web.Response:
         fresh = request.query.get("fresh") == "1"
-        if not fresh and self._live_jpg:
+        preview = request.query.get("preview") == "1"
+        cached = self._live_jpg_preview if preview else self._live_jpg
+        if not fresh and cached:
             if time.time() - self._live_jpg_ts > 30.0 and not self._live_lock.locked():
                 asyncio.create_task(self._fetch_live_4k())
             return web.Response(
-                body=self._live_jpg,
+                body=cached,
                 content_type="image/jpeg",
                 headers={"Cache-Control": "no-store"},
             )
-        body = await self._fetch_live_4k()
+        await self._fetch_live_4k()
+        body = (self._live_jpg_preview if preview else self._live_jpg) or self._live_jpg
         if body:
             return web.Response(
                 body=body,
