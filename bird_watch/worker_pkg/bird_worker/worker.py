@@ -279,10 +279,13 @@ class BirdWatchWorker:
 
     def _upload_visit(self, visit: VisitAccumulator) -> None:
         clip_mp4: bytes | None = None
+        clip_crop_mp4: bytes | None = None
         sampled_jpgs: list[bytes] = []
+        best_seed = max(visit.frames, key=lambda f: f["yolo_conf"]) if visit.frames else None
+        crop_pct = best_seed["bbox_pct"] if best_seed else None
         if self.clips:
-            clip_mp4, sampled_jpgs = self.clips.extract_visit_media(
-                max_segments=2, sample_fps=3.0, max_frames=12
+            clip_mp4, clip_crop_mp4, sampled_jpgs = self.clips.extract_visit_media(
+                max_segments=2, sample_fps=3.0, max_frames=12, crop_pct=crop_pct
             )
 
         # Mine the actual 20fps visit clip for a sharper perched frame than the sparse keyframes
@@ -318,6 +321,8 @@ class BirdWatchWorker:
         }
         if clip_mp4:
             files["clip"] = ("clip.mp4", clip_mp4, "video/mp4")
+        if clip_crop_mp4:
+            files["clip_crop"] = ("clip_crop.mp4", clip_crop_mp4, "video/mp4")
         try:
             r = self.sess.post(f"{HUB_URL}/api/worker/sighting", files=files, timeout=25)
             r.raise_for_status()

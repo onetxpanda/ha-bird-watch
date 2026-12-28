@@ -330,10 +330,10 @@ function resetDeleteArm() {
 function showModalMedia(s, mode) {
   const stage = $('mMediaStage');
   $('mMediaTabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mm === mode));
-  if (mode === 'clip' && s.clip_path) {
+  if (mode === 'clip_crop' && s.clip_crop_path) {
+    stage.innerHTML = `<video src="media/${s.clip_crop_path}" controls autoplay loop muted playsinline></video>`;
+  } else if (mode === 'clip' && s.clip_path) {
     stage.innerHTML = `<video src="media/${s.clip_path}" controls autoplay loop muted playsinline></video>`;
-  } else if (mode === 'full' && s.full_path) {
-    stage.innerHTML = `<img src="media/${s.full_path}" decoding="async"/>`;
   } else if (s.crop_path) {
     stage.innerHTML = `<img src="media/${s.crop_path}" decoding="async"/>`;
   } else {
@@ -355,11 +355,12 @@ function openModal(sid) {
   $('mSub').innerHTML = `<span>${s.zone_name || 'Porch'}</span><span>·</span><span>${fmtTime(s.ts)}</span>${s.audio_confirmed ? `<span class="pill ok" style="padding:1px 7px;font-size:11px">Audio ✓</span>` : ''}`;
 
   const modes = [];
-  if (s.clip_path) modes.push(['clip', 'Clip']);
-  if (s.crop_path) modes.push(['crop', 'Close-up']);
-  if (s.full_path) modes.push(['full', 'Full']);
+  if (s.clip_crop_path) modes.push(['clip_crop', 'Close-up Video']);
+  if (s.clip_path) modes.push(['clip', 'Full Video']);
+  if (s.crop_path) modes.push(['crop', 'Close-up Frame']);
   $('mMediaTabs').innerHTML = modes.map(([k, lbl]) => `<button type="button" data-mm="${k}">${lbl}</button>`).join('');
-  $('mMediaTabs').style.display = modes.length > 1 ? 'inline-flex' : 'none';
+  $('mMediaTabs').style.gridTemplateColumns = `repeat(${Math.max(1, modes.length)}, minmax(0, 1fr))`;
+  $('mMediaTabs').style.display = modes.length > 1 ? 'grid' : 'none';
   $('mMediaTabs').querySelectorAll('button').forEach(b => b.onclick = () => showModalMedia(s, b.dataset.mm));
   showModalMedia(s, modes[0] ? modes[0][0] : 'crop');
 

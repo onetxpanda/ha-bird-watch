@@ -223,7 +223,7 @@ class RollingClipBuffer:
                 backoff = min(30.0, backoff * 1.5)
 
     def extract_recent_mp4(self, max_segments: int = 2) -> bytes | None:
-        clip_mp4, _ = self.extract_visit_media(max_segments=max_segments, sample_fps=0.0)
+        clip_mp4, _, _ = self.extract_visit_media(max_segments=max_segments, sample_fps=0.0)
         return clip_mp4
 
     def extract_visit_media(
@@ -231,18 +231,18 @@ class RollingClipBuffer:
         max_segments: int = 2,
         sample_fps: float = 3.0,
         max_frames: int = 12,
-    ) -> tuple[bytes | None, list[bytes]]:
-        """Stitch recent ring segments into an H.264 MP4 and optionally sample native-4K JPEGs from them."""
+        crop_pct: list[float] | None = None,
+    ) -> tuple[bytes | None, bytes | None, list[bytes]]:
+        """Stitch recent ring segments into full + native-4K close-up MP4s and sample native-4K JPEGs."""
         segs = sorted(
             (p for p in self.seg_dir.glob("seg_*.ts") if p.stat().st_size > 20_000),
             key=lambda p: p.stat().st_mtime,
         )
         if not segs:
-            return None, []
-        # Skip the very newest actively-written segment if we have >=2 segments
+            return None, None, []
         chosen = segs[-(max_segments + 1) : -1] if len(segs) >= 2 else segs[-1:]
         if not chosen:
-            return None, []
+            return None, None, []
 
         with tempfile.TemporaryDirectory(prefix="bwclip_") as td:
             tdp = Path(td)
@@ -255,7 +255,7 @@ class RollingClipBuffer:
                 except OSError:
                     pass
             if not copies:
-                return None, []
+                return None, None, []
             list_file = tdp / "concat.txt"
             list_file.write_text("\n".join(f"file '{c.name}'" for c in copies) + "\n", encoding="utf-8")
             out_mp4 = tdp / "visit.mp4"
@@ -299,6 +299,60 @@ class RollingClipBuffer:
                 else None
             )
 
+            # Encode native-4K close-up video centered on the bird/zone (16:10, >=640x400)
+            crop_mp4_bytes: bytes | None = None
+            if crop_pct and len(crop_pct) == 4:
+                x1p, y1p, x2p, y2p = [float(v) for v in crop_pct]
+                cxp = (x1p + x2p) / 200.0
+                cyp = (y1p + y2p) / 200.0
+                bwp = max(0.01, (x2p - x1p) / 100.0)
+                bhp = max(0.01, (y2p - y1p) / 100.0)
+                # Compute crop expression dynamically from input iw/ih so it works at any source resolution
+                vf_crop = (
+                    f"crop="
+                    f"w='trunc(min(iw,min(ih*1.6,max(640,max(iw*{bwp:.4f}*2.8,ih*{bhp:.4f}*2.4*1.6))))/2)*2':"
+                    f"h='trunc(min(ih,min(iw/1.6,max(400,max(iw*{bwp:.4f}*2.8/1.6,ih*{bhp:.4f}*2.4))))/2)*2':"
+                    f"x='max(0,min(iw-ow,iw*{cxp:.4f}-ow/2))':"
+                    f"y='max(0,min(ih-oh,ih*{cyp:.4f}-oh/2))'"
+                )
+                out_crop = tdp / "visit_crop.mp4"
+                ccmd = [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(list_file),
+                    "-vf",
+                    vf_crop,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-movflags",
+                    "+faststart",
+                    "-t",
+                    "8",
+                    "-y",
+                    str(out_crop),
+                ]
+                cr = subprocess.run(ccmd, capture_output=True, timeout=25)
+                if cr.returncode == 0 and out_crop.is_file() and out_crop.stat().st_size > 5000:
+                    crop_mp4_bytes = out_crop.read_bytes()
+
             sampled_jpgs: list[bytes] = []
             if sample_fps > 0 and max_frames > 0:
                 fdir = tdp / "frames"
@@ -335,4 +389,4 @@ class RollingClipBuffer:
                                 sampled_jpgs.append(data)
                         except OSError:
                             pass
-            return mp4_bytes, sampled_jpgs
+            return mp4_bytes, crop_mp4_bytes, sampled_jpgs

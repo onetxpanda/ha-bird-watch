@@ -121,25 +121,25 @@
   .kv-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border-bottom:1px solid var(--border-soft);font-size:13px}
   .kv-row:last-child{border-bottom:0}
 
-  /* Clean Photo-First Detail Modal */
+  /* Clean Sighting Detail Modal (Header above media, never overlapping nests) */
   .modal-bg{position:fixed;inset:0;background:rgba(4,7,12,.88);display:none;align-items:center;justify-content:center;z-index:100;padding:12px}
   .modal-bg.open{display:flex}
-  .modal{background:var(--card);border:1px solid var(--border);border-radius:16px;max-width:760px;width:100%;max-height:92vh;overflow-y:auto;-webkit-overflow-scrolling:touch;overflow-x:hidden}
-  .modal-hero{position:relative;background:#000}
-  .modal-close{position:absolute;top:10px;right:10px;z-index:3;width:32px;height:32px;border-radius:99px;border:1px solid rgba(255,255,255,.18);background:rgba(9,13,20,.78);color:#fff;font-size:18px;line-height:1;display:grid;place-items:center;cursor:pointer;-webkit-tap-highlight-color:transparent}
-  .modal-close:hover{background:rgba(30,41,59,.95)}
+  .modal{background:var(--card);border:1px solid var(--border);border-radius:16px;max-width:780px;width:100%;max-height:92vh;overflow-y:auto;-webkit-overflow-scrolling:touch;overflow-x:hidden}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-bottom:1px solid var(--border-soft);background:var(--surface)}
+  .modal-head-left{min-width:0;display:flex;flex-direction:column;gap:2px}
+  .modal-id{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .modal-species{font-size:16.5px;font-weight:700;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .modal-conf{font-size:12.5px;font-weight:700;color:var(--accent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;flex:0 0 auto}
+  .modal-meta{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .modal-close{width:32px;height:32px;border-radius:9px;border:1px solid var(--border);background:var(--card2);color:var(--text);font-size:18px;line-height:1;display:grid;place-items:center;cursor:pointer;flex:0 0 auto;-webkit-tap-highlight-color:transparent}
+  .modal-close:hover{border-color:var(--accent)}
   .media-stage{background:#000}
-  .media-stage img,.media-stage video{width:100%;max-height:58vh;object-fit:contain;display:block;background:#000}
-  .modal-body{padding:12px 14px 14px;display:flex;flex-direction:column;gap:10px}
-  .modal-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-  .media-seg{display:inline-flex;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:2px;gap:2px}
-  .media-seg button{padding:4px 10px;border-radius:7px;border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer}
-  .media-seg button.active{background:rgba(14,165,233,.2);color:#fff}
-  .modal-id{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-  .modal-species{font-size:18px;font-weight:700;letter-spacing:-.01em}
-  .modal-conf{font-size:13.5px;font-weight:700;color:var(--accent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-  .modal-meta{font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-  .modal-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px}
+  .media-stage img,.media-stage video{width:100%;max-height:56vh;object-fit:contain;display:block;background:#000}
+  .modal-body{padding:11px 14px 14px;display:flex;flex-direction:column;gap:10px}
+  .media-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:3px;gap:3px}
+  .media-seg button{padding:6px 8px;border-radius:7px;border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .media-seg button.active{background:rgba(14,165,233,.22);color:#fff}
+  .modal-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .modal-actions .spacer{flex:1}
   .modal-fold{display:none;background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:10px 11px;flex-direction:column;gap:8px}
   .modal-fold.open{display:flex}
@@ -266,7 +266,7 @@
             <button class="sg-row" data-sec="system">
               <span class="sg-ico ico-slate">⚙</span>
               <span class="sg-label">Status &amp; Export</span>
-              <span class="sg-val" id="valVersion">v0.2.6</span>
+              <span class="sg-val" id="valVersion">v0.2.8</span>
               <span class="sg-chev">›</span>
             </button>
           </div>
@@ -388,7 +388,7 @@
         <!-- SYSTEM & EXPORT -->
         <div class="detail-section" id="sec-system">
           <div class="sg-card">
-            <div class="kv-row"><span>Version</span><span class="pill" id="verBadge">v0.2.6</span></div>
+            <div class="kv-row"><span>Version</span><span class="pill" id="verBadge">v0.2.8</span></div>
             <div class="kv-row"><span>GPU Worker</span><span class="pill" id="pillWorker">checking...</span></div>
             <div class="kv-row"><span>BirdNET-Go</span><span class="pill" id="pillBirdnet">...</span></div>
             <div class="kv-row"><span>MQTT Bridge</span><span class="pill" id="pillMqtt">...</span></div>
@@ -407,22 +407,22 @@
   </section>
 </main>
 
-<!-- SIGHTING DETAIL MODAL (Clean, Media-First) -->
+<!-- SIGHTING DETAIL MODAL -->
 <div class="modal-bg" id="detailModal">
   <div class="modal">
-    <div class="modal-hero">
-      <button class="modal-close" id="mClose" type="button" aria-label="Close">×</button>
-      <div class="media-stage" id="mMediaStage"></div>
-    </div>
-    <div class="modal-body">
-      <div class="modal-id">
-        <div class="modal-species" id="mTitle"></div>
-        <div class="modal-conf" id="mConf"></div>
-      </div>
-      <div class="modal-bar">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <div class="modal-id">
+          <div class="modal-species" id="mTitle"></div>
+          <div class="modal-conf" id="mConf"></div>
+        </div>
         <div class="modal-meta" id="mSub"></div>
-        <div class="media-seg" id="mMediaTabs"></div>
       </div>
+      <button class="modal-close" id="mClose" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="media-stage" id="mMediaStage"></div>
+    <div class="modal-body">
+      <div class="media-seg" id="mMediaTabs"></div>
 
       <div class="modal-actions">
         <button class="btn primary sm" id="mConfirm" style="display:none">Confirm ✓</button>
@@ -432,7 +432,7 @@
         <button class="btn danger sm" id="mDelete">Delete</button>
       </div>
 
-      <!-- Expandable Relabel / FP Panel (hidden until tapped) -->
+      <!-- Expandable Relabel / FP Panel -->
       <div class="modal-fold" id="mRelabelFold">
         <div class="filters">
           <input id="mSpeciesInput" list="speciesDatalist" type="text" placeholder="Species name..." style="min-width:160px;flex:1"/>
@@ -442,7 +442,7 @@
         </div>
       </div>
 
-      <!-- Expandable Technical Details Panel (hidden until tapped) -->
+      <!-- Expandable Technical Details Panel -->
       <div class="modal-fold" id="mDetailsFold">
         <div id="mTechMeta" style="font-size:12px;color:var(--muted)"></div>
         <div id="mAudioLine" style="font-size:12px;color:#86efac;display:none"></div>

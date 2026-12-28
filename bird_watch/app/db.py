@@ -167,6 +167,8 @@ class BirdWatchDB:
             cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(sightings)").fetchall()}
             if "verified" not in cols:
                 self._conn.execute("ALTER TABLE sightings ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
+            if "clip_crop_path" not in cols:
+                self._conn.execute("ALTER TABLE sightings ADD COLUMN clip_crop_path TEXT NOT NULL DEFAULT ''")
             if self._get_kv("zones") is None:
                 self._set_kv("zones", DEFAULT_ZONES)
             if self._get_kv("species") is None:
@@ -306,8 +308,8 @@ class BirdWatchDB:
                     visual_confidence, fused_confidence, yolo_confidence,
                     visual_top_json, audio_confirmed, audio_species,
                     audio_confidence, audio_source, audio_delta_s,
-                    frames_voted, bbox_json, full_path, crop_path, clip_path, notes
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    frames_voted, bbox_json, full_path, crop_path, clip_path, clip_crop_path, notes
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     float(data.get("ts") or time.time()),
@@ -332,6 +334,7 @@ class BirdWatchDB:
                     str(data.get("full_path") or ""),
                     str(data.get("crop_path") or ""),
                     str(data.get("clip_path") or ""),
+                    str(data.get("clip_crop_path") or ""),
                     str(data.get("notes") or ""),
                 ),
             )
@@ -511,14 +514,19 @@ class BirdWatchDB:
             self._conn.commit()
             return self.get_sighting(sid)
 
+    def update_sighting_clip_crop(self, sid: int, clip_crop_path: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE sightings SET clip_crop_path=? WHERE id=?", (clip_crop_path, sid))
+            self._conn.commit()
+
     def delete_sighting(self, sid: int) -> bool:
         with self._lock:
             row = self._conn.execute(
-                "SELECT full_path, crop_path, clip_path FROM sightings WHERE id=?", (sid,)
+                "SELECT full_path, crop_path, clip_path, clip_crop_path FROM sightings WHERE id=?", (sid,)
             ).fetchone()
             if not row:
                 return False
-            for col in ("full_path", "crop_path", "clip_path"):
+            for col in ("full_path", "crop_path", "clip_path", "clip_crop_path"):
                 rel = row[col]
                 if rel:
                     p = self.media_dir / rel
@@ -627,7 +635,7 @@ class BirdWatchDB:
                         break
                     s = self.get_sighting(r["id"])
                     if s:
-                        for col in ("full_path", "crop_path", "clip_path"):
+                        for col in ("full_path", "crop_path", "clip_path", "clip_crop_path"):
                             if s[col]:
                                 fp = self.media_dir / s[col]
                                 if fp.is_file():

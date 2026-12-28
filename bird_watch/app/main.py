@@ -589,6 +589,7 @@ class BirdWatchApp:
         full_bytes: bytes | None = None
         crop_bytes: bytes | None = None
         clip_bytes: bytes | None = None
+        clip_crop_bytes: bytes | None = None
 
         while True:
             part = await reader.next()
@@ -602,10 +603,12 @@ class BirdWatchApp:
                 crop_bytes = await part.read()
             elif part.name == "clip":
                 clip_bytes = await part.read()
+            elif part.name == "clip_crop":
+                clip_crop_bytes = await part.read()
 
         ts = float(meta.get("ts") or time.time())
         stamp = f"{int(ts)}_{secrets.token_hex(4)}"
-        full_rel = crop_rel = clip_rel = ""
+        full_rel = crop_rel = clip_rel = clip_crop_rel = ""
         if full_bytes:
             full_rel = f"full/{stamp}.jpg"
             (self.db.media_dir / full_rel).write_bytes(full_bytes)
@@ -615,6 +618,9 @@ class BirdWatchApp:
         if clip_bytes:
             clip_rel = f"clips/{stamp}.mp4"
             (self.db.media_dir / clip_rel).write_bytes(clip_bytes)
+        if clip_crop_bytes:
+            clip_crop_rel = f"clips/{stamp}_crop.mp4"
+            (self.db.media_dir / clip_crop_rel).write_bytes(clip_crop_bytes)
 
         # Two-way audio-visual fusion with BirdNET-Go
         window_s = float(self.options.get("audio_window_s") or 60.0)
@@ -645,6 +651,7 @@ class BirdWatchApp:
                 "full_path": full_rel,
                 "crop_path": crop_rel,
                 "clip_path": clip_rel,
+                "clip_crop_path": clip_crop_rel,
             }
         )
         stats = self.db.stats_summary()
@@ -670,6 +677,7 @@ class BirdWatchApp:
         reader = await request.multipart()
         full_bytes: bytes | None = None
         crop_bytes: bytes | None = None
+        clip_crop_bytes: bytes | None = None
         while True:
             part = await reader.next()
             if part is None:
@@ -678,10 +686,19 @@ class BirdWatchApp:
                 full_bytes = await part.read()
             elif part.name == "crop":
                 crop_bytes = await part.read()
+            elif part.name == "clip_crop":
+                clip_crop_bytes = await part.read()
         if full_bytes and s.get("full_path"):
             (self.db.media_dir / s["full_path"]).write_bytes(full_bytes)
         if crop_bytes and s.get("crop_path"):
             (self.db.media_dir / s["crop_path"]).write_bytes(crop_bytes)
+        if clip_crop_bytes:
+            rel = s.get("clip_crop_path") or ""
+            if not rel:
+                base_clip = s.get("clip_path") or f"clips/{int(s['ts'])}_{sid}.mp4"
+                rel = base_clip.replace(".mp4", "_crop.mp4") if base_clip.endswith(".mp4") else f"clips/{int(s['ts'])}_{sid}_crop.mp4"
+            (self.db.media_dir / rel).write_bytes(clip_crop_bytes)
+            self.db.update_sighting_clip_crop(sid, rel)
         stats = self.db.stats_summary()
         if stats.get("latest") and stats["latest"]["id"] == sid and (crop_bytes or full_bytes):
             self.mqtt.publish_sighting(s, stats, crop_bytes=crop_bytes or full_bytes)
