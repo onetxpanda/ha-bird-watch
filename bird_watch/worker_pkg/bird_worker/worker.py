@@ -44,12 +44,15 @@ def _read_version() -> tuple[str, str]:
     return ver, sha
 
 
-def _jpeg_bytes(img: Image.Image, max_side: int | None = None, quality: int = 88) -> bytes:
+def _jpeg_bytes(img: Image.Image, max_side: int | None = None, quality: int = 90, sharp: bool = False) -> bytes:
     out = img.convert("RGB")
     if max_side and max(out.size) > max_side:
         out.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    out.save(buf, format="JPEG", quality=quality)
+    kwargs: dict[str, Any] = {"format": "JPEG", "quality": quality, "optimize": True}
+    if sharp:
+        kwargs["subsampling"] = 0
+    out.save(buf, **kwargs)
     return buf.getvalue()
 
 
@@ -70,6 +73,7 @@ class VisitAccumulator:
                 "ts": self.last_seen_ts,
                 "full_img": frame_img,
                 "crop_img": det["crop_img"],
+                "display_crop": det.get("display_crop") or det["crop_img"],
                 "yolo_conf": det["conf"],
                 "sharpness": det["sharpness"],
                 "bbox_pct": det["bbox_pct"],
@@ -122,8 +126,8 @@ class VisitAccumulator:
             "frames_voted": len(self.frames),
             "bbox": best["bbox_pct"],
         }
-        full_jpg = _jpeg_bytes(best["full_img"], max_side=1920, quality=85)
-        crop_jpg = _jpeg_bytes(best["crop_img"], max_side=960, quality=92)
+        full_jpg = _jpeg_bytes(best["full_img"], max_side=1920, quality=88)
+        crop_jpg = _jpeg_bytes(best.get("display_crop") or best["crop_img"], max_side=960, quality=94, sharp=True)
         return meta, full_jpg, crop_jpg
 
 
@@ -274,9 +278,39 @@ class BirdWatchWorker:
             log.warning("Checkin failed: %s", exc)
 
     def _upload_visit(self, visit: VisitAccumulator) -> None:
+        clip_mp4: bytes | None = None
+        sampled_jpgs: list[bytes] = []
+        if self.clips:
+            clip_mp4, sampled_jpgs = self.clips.extract_visit_media(
+                max_segments=2, sample_fps=3.0, max_frames=12
+            )
+
+        # Mine the actual 20fps visit clip for a sharper perched frame than the sparse keyframes
+        if sampled_jpgs:
+            zone_obj = next(
+                (z for z in (self.cfg.get("zones") or []) if z.get("id") == visit.zone_id),
+                None,
+            )
+            conf_t = max(0.25, float(self.cfg.get("yolo_confidence") or 0.30) - 0.05)
+            mined = 0
+            for jb in sampled_jpgs:
+                try:
+                    cimg = Image.open(io.BytesIO(jb)).convert("RGB")
+                    det = self.detector.detect_in_zone(cimg, zone_obj, conf_thresh=conf_t)
+                    if not det:
+                        continue
+                    top5, fp_sim = self.classifier.classify_crop(det["crop_img"])
+                    if fp_sim >= 0.86:
+                        continue
+                    visit.add(cimg, det, top5)
+                    mined += 1
+                except Exception:
+                    continue
+            if mined:
+                log.info("Refined visit in %s with %d sharp video frames", visit.zone_name, mined)
+
         meta, full_jpg, crop_jpg = visit.finalize()
         meta["camera"] = self.cfg.get("stream_name") or "birds_camera"
-        clip_mp4 = self.clips.extract_recent_mp4(max_segments=2) if self.clips else None
         files: dict[str, Any] = {
             "meta": (None, __import__("json").dumps(meta), "application/json"),
             "full": ("full.jpg", full_jpg, "image/jpeg"),

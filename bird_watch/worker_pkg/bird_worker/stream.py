@@ -223,17 +223,26 @@ class RollingClipBuffer:
                 backoff = min(30.0, backoff * 1.5)
 
     def extract_recent_mp4(self, max_segments: int = 2) -> bytes | None:
-        """Stitch the latest completed ring segments into a browser-compatible 1080p H.264 MP4."""
+        clip_mp4, _ = self.extract_visit_media(max_segments=max_segments, sample_fps=0.0)
+        return clip_mp4
+
+    def extract_visit_media(
+        self,
+        max_segments: int = 2,
+        sample_fps: float = 3.0,
+        max_frames: int = 12,
+    ) -> tuple[bytes | None, list[bytes]]:
+        """Stitch recent ring segments into an H.264 MP4 and optionally sample native-4K JPEGs from them."""
         segs = sorted(
             (p for p in self.seg_dir.glob("seg_*.ts") if p.stat().st_size > 20_000),
             key=lambda p: p.stat().st_mtime,
         )
         if not segs:
-            return None
+            return None, []
         # Skip the very newest actively-written segment if we have >=2 segments
         chosen = segs[-(max_segments + 1) : -1] if len(segs) >= 2 else segs[-1:]
         if not chosen:
-            return None
+            return None, []
 
         with tempfile.TemporaryDirectory(prefix="bwclip_") as td:
             tdp = Path(td)
@@ -246,7 +255,7 @@ class RollingClipBuffer:
                 except OSError:
                     pass
             if not copies:
-                return None
+                return None, []
             list_file = tdp / "concat.txt"
             list_file.write_text("\n".join(f"file '{c.name}'" for c in copies) + "\n", encoding="utf-8")
             out_mp4 = tdp / "visit.mp4"
@@ -284,6 +293,46 @@ class RollingClipBuffer:
                 str(out_mp4),
             ]
             r = subprocess.run(cmd, capture_output=True, timeout=25)
-            if r.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 5000:
-                return out_mp4.read_bytes()
-        return None
+            mp4_bytes = (
+                out_mp4.read_bytes()
+                if r.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 5000
+                else None
+            )
+
+            sampled_jpgs: list[bytes] = []
+            if sample_fps > 0 and max_frames > 0:
+                fdir = tdp / "frames"
+                fdir.mkdir(exist_ok=True)
+                fcmd = [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(list_file),
+                    "-an",
+                    "-vf",
+                    f"fps={sample_fps},format=yuvj420p",
+                    "-strict",
+                    "unofficial",
+                    "-frames:v",
+                    str(max_frames),
+                    "-q:v",
+                    "2",
+                    str(fdir / "f_%03d.jpg"),
+                ]
+                fr = subprocess.run(fcmd, capture_output=True, timeout=20)
+                if fr.returncode == 0:
+                    for fp in sorted(fdir.glob("f_*.jpg")):
+                        try:
+                            data = fp.read_bytes()
+                            if len(data) > 5000:
+                                sampled_jpgs.append(data)
+                        except OSError:
+                            pass
+            return mp4_bytes, sampled_jpgs

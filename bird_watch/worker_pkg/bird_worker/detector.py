@@ -39,6 +39,27 @@ def _laplacian_sharpness(img: Image.Image) -> float:
     return float(np.var(lap))
 
 
+def make_display_crop(
+    img: Image.Image,
+    bbox: list[float],
+    min_w: int = 448,
+    aspect: float = 1.6,
+) -> Image.Image:
+    """Extract a crisp native-4K 16:10 close-up centered on the bird (no upscaling or head/tail clipping)."""
+    w, h = img.size
+    bx1, by1, bx2, by2 = bbox
+    bw, bh = max(1.0, bx2 - bx1), max(1.0, by2 - by1)
+    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+
+    cw = max(float(min_w), bw * 2.2, bh * 1.85 * aspect)
+    cw = min(cw, float(w), float(h) * aspect)
+    ch = cw / aspect
+
+    x1 = max(0.0, min(w - cw, cx - cw / 2.0))
+    y1 = max(0.0, min(h - ch, cy - ch / 2.0))
+    return img.crop((int(round(x1)), int(round(y1)), int(round(x1 + cw)), int(round(y1 + ch))))
+
+
 class BirdDetector:
     """Runs YOLO11s on native-res nest ROI crops + masked full frame with fast motion pre-gating."""
 
@@ -243,15 +264,17 @@ class BirdDetector:
                     det["zone_name"], det["conf"], fg_frac, fg_p90,
                 )
                 continue
-            # Extract padded native-resolution square-ish crop for BioCLIP-2
+            # Extract tight padded crop for BioCLIP-2 + crisp 16:10 native-4K crop for UI cover
             pad = max(bw, bh) * 0.25
             px1 = max(0, int(bx1 - pad))
             py1 = max(0, int(by1 - pad))
             px2 = min(w, int(bx2 + pad))
             py2 = min(h, int(by2 + pad))
             crop_img = img.crop((px1, py1, px2, py2))
+            bird_tight = img.crop((max(0, int(bx1)), max(0, int(by1)), min(w, int(bx2)), min(h, int(by2))))
             det["crop_img"] = crop_img
-            det["sharpness"] = _laplacian_sharpness(crop_img)
+            det["display_crop"] = make_display_crop(img, det["bbox"])
+            det["sharpness"] = _laplacian_sharpness(bird_tight)
             det["fg_frac"] = round(fg_frac, 3)
             det["bbox_pct"] = [
                 round(bx1 / w * 100.0, 2),
@@ -264,3 +287,68 @@ class BirdDetector:
 
         self._update_bg(frame_gray, active_boxes, w, h)
         return kept
+
+    def detect_in_zone(
+        self,
+        img: Image.Image,
+        zone: dict[str, Any] | None,
+        conf_thresh: float = 0.28,
+    ) -> dict[str, Any] | None:
+        """Fast single-zone native-4K pass used to mine the sharpest perched frame from a visit clip."""
+        w, h = img.size
+        if zone:
+            zx1 = max(0, int((zone["x1"] / 100.0) * w))
+            zy1 = max(0, int((zone["y1"] / 100.0) * h))
+            zx2 = min(w, int((zone["x2"] / 100.0) * w))
+            zy2 = min(h, int((zone["y2"] / 100.0) * h))
+            pw, ph = int((zx2 - zx1) * 0.18), int((zy2 - zy1) * 0.18)
+            cx1, cy1 = max(0, zx1 - pw), max(0, zy1 - ph)
+            cx2, cy2 = min(w, zx2 + pw), min(h, zy2 + ph)
+            crop = img.crop((cx1, cy1, cx2, cy2))
+            imgsz = 640
+        else:
+            cx1, cy1 = 0, 0
+            crop = img
+            imgsz = 1280
+
+        res = self.model.predict(
+            crop,
+            classes=[COCO_BIRD_CLASS],
+            conf=conf_thresh,
+            imgsz=imgsz,
+            device=self._device,
+            verbose=False,
+        )
+        best: dict[str, Any] | None = None
+        best_rank = -1.0
+        for box in res[0].boxes:
+            bx1, by1, bx2, by2 = box.xyxy[0].tolist()
+            gx1, gy1, gx2, gy2 = cx1 + bx1, cy1 + by1, cx1 + bx2, cy1 + by2
+            bw, bh = gx2 - gx1, gy2 - gy1
+            if bw < 24 or bh < 24:
+                continue
+            conf = float(box.conf[0])
+            bird_tight = img.crop((max(0, int(gx1)), max(0, int(gy1)), min(w, int(gx2)), min(h, int(gy2))))
+            sharp = _laplacian_sharpness(bird_tight)
+            rank = conf * (0.5 + min(sharp, 1500.0) / 1500.0)
+            if rank > best_rank:
+                best_rank = rank
+                pad = max(bw, bh) * 0.25
+                px1, py1 = max(0, int(gx1 - pad)), max(0, int(gy1 - pad))
+                px2, py2 = min(w, int(gx2 + pad)), min(h, int(gy2 + pad))
+                best = {
+                    "bbox": [gx1, gy1, gx2, gy2],
+                    "conf": conf,
+                    "zone_id": zone["id"] if zone else "",
+                    "zone_name": zone["name"] if zone else "Porch",
+                    "crop_img": img.crop((px1, py1, px2, py2)),
+                    "display_crop": make_display_crop(img, [gx1, gy1, gx2, gy2]),
+                    "sharpness": sharp,
+                    "bbox_pct": [
+                        round(gx1 / w * 100.0, 2),
+                        round(gy1 / h * 100.0, 2),
+                        round(gx2 / w * 100.0, 2),
+                        round(gy2 / h * 100.0, 2),
+                    ],
+                }
+        return best
