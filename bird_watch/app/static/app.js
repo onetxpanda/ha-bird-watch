@@ -102,10 +102,7 @@ async function loadSightings() {
   const grid = $('sightingGrid');
   if (!state.sightings.length) {
     const filtered = Boolean($('fZone').value || $('fSpecies').value);
-    const hasWorker = (state.overview?.workers || []).some(w => w.online);
-    const msg = filtered
-      ? 'No sightings match the current filters.'
-      : (hasWorker ? 'No sightings yet.' : 'No sightings yet — no worker connected.');
+    const msg = filtered ? 'No sightings match the current filters.' : 'No sightings yet.';
     grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${msg}</div>`;
     return;
   }
