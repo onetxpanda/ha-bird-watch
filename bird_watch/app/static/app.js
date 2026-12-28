@@ -4,7 +4,9 @@ const state = {
   zones: [],
   species: [],
   activeSighting: null,
-  drawing: null,
+  selectedZone: -1,
+  dragOp: null,
+  zonesDirty: false,
 };
 
 const $ = id => document.getElementById(id);
@@ -34,7 +36,7 @@ document.querySelectorAll('.tab').forEach(btn => {
 async function loadOverview() {
   const ov = await api('api/overview');
   state.overview = ov;
-  state.zones = ov.zones || [];
+  if (!state.zonesDirty) state.zones = ov.zones || [];
   $('verBadge').textContent = 'v' + ov.version;
 
   const onlineW = (ov.workers || []).filter(w => w.online);
@@ -57,8 +59,10 @@ async function loadOverview() {
   renderKpis(ov.stats);
   renderZoneFilter();
   renderWorkers(ov.workers || []);
-  renderZoneList();
-  drawZones();
+  if (!state.zonesDirty) {
+    renderZoneList();
+    drawZones();
+  }
 }
 
 function renderKpis(st) {
@@ -194,11 +198,48 @@ $('mDelete').onclick = async () => {
   await loadAll();
 };
 
-// ---------------- Nest ROI Canvas Editor ----------------
+// ---------------- Nest ROI Canvas Editor (Select, Move, 8-Handle Resize, Draw) ----------------
 function loadLiveFrame() {
   const img = $('liveImg');
   img.onload = () => drawZones();
   img.src = `api/live.jpg?t=${Date.now()}`;
+}
+
+function zoneHandles(z, w, h) {
+  const x1 = (z.x1 / 100) * w, y1 = (z.y1 / 100) * h;
+  const x2 = (z.x2 / 100) * w, y2 = (z.y2 / 100) * h;
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+  return [
+    { id:'nw', x:x1, y:y1, cur:'nwse-resize' },
+    { id:'n',  x:mx, y:y1, cur:'ns-resize' },
+    { id:'ne', x:x2, y:y1, cur:'nesw-resize' },
+    { id:'e',  x:x2, y:my, cur:'ew-resize' },
+    { id:'se', x:x2, y:y2, cur:'nwse-resize' },
+    { id:'s',  x:mx, y:y2, cur:'ns-resize' },
+    { id:'sw', x:x1, y:y2, cur:'nesw-resize' },
+    { id:'w',  x:x1, y:my, cur:'ew-resize' },
+  ];
+}
+
+function hitTestZones(px, py, w, h) {
+  // Check selected zone handles first, then all other zone handles
+  const order = [];
+  if (state.selectedZone >= 0 && state.selectedZone < state.zones.length) order.push(state.selectedZone);
+  for (let i = state.zones.length - 1; i >= 0; i--) if (i !== state.selectedZone) order.push(i);
+
+  for (const idx of order) {
+    const hs = zoneHandles(state.zones[idx], w, h);
+    for (const hd of hs) {
+      if (Math.hypot(px - hd.x, py - hd.y) <= 9) return { type: 'resize', idx, handle: hd.id, cur: hd.cur };
+    }
+  }
+  for (const idx of order) {
+    const z = state.zones[idx];
+    const x1 = (z.x1 / 100) * w, y1 = (z.y1 / 100) * h;
+    const x2 = (z.x2 / 100) * w, y2 = (z.y2 / 100) * h;
+    if (px >= x1 && px <= x2 && py >= y1 && py <= y2) return { type: 'move', idx, cur: 'move' };
+  }
+  return { type: 'draw', cur: 'crosshair' };
 }
 
 function drawZones(previewRect = null) {
@@ -210,80 +251,147 @@ function drawZones(previewRect = null) {
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cv.width, cv.height);
 
-  const drawOne = (z, dashed = false) => {
+  const drawOne = (z, idx, dashed = false) => {
     const x = (z.x1 / 100) * cv.width;
     const y = (z.y1 / 100) * cv.height;
     const w = ((z.x2 - z.x1) / 100) * cv.width;
     const h = ((z.y2 - z.y1) / 100) * cv.height;
     const isEx = z.kind === 'exclude';
+    const isSel = idx === state.selectedZone;
     ctx.save();
     if (dashed) ctx.setLineDash([6, 4]);
-    ctx.fillStyle = isEx ? 'rgba(239,68,68,0.18)' : 'rgba(34,197,94,0.16)';
-    ctx.strokeStyle = isEx ? '#ef4444' : '#22c55e';
-    ctx.lineWidth = z.enabled === false ? 1 : 2.5;
+    ctx.fillStyle = isEx ? (isSel ? 'rgba(239,68,68,0.28)' : 'rgba(239,68,68,0.16)') : (isSel ? 'rgba(34,197,94,0.26)' : 'rgba(34,197,94,0.14)');
+    ctx.strokeStyle = isSel ? '#38bdf8' : (isEx ? '#ef4444' : '#22c55e');
+    ctx.lineWidth = z.enabled === false ? 1 : (isSel ? 3 : 2);
     if (z.enabled === false) ctx.globalAlpha = 0.35;
     ctx.fillRect(x, y, w, h);
     ctx.strokeRect(x, y, w, h);
     ctx.font = 'bold 12px system-ui';
     const label = z.name || z.id;
     const tw = ctx.measureText(label).width + 10;
-    ctx.fillStyle = isEx ? 'rgba(239,68,68,0.9)' : 'rgba(22,163,74,0.9)';
+    ctx.fillStyle = isSel ? '#0284c7' : (isEx ? 'rgba(239,68,68,0.9)' : 'rgba(22,163,74,0.9)');
     ctx.fillRect(x, Math.max(0, y - 20), tw, 19);
     ctx.fillStyle = '#fff';
     ctx.fillText(label, x + 5, Math.max(13, y - 6));
+
+    // Draw 8 crisp resize handles on selected zone (and subtle corner dots on others)
+    if (!dashed && idx >= 0) {
+      const hs = zoneHandles(z, cv.width, cv.height);
+      for (const hd of hs) {
+        if (!isSel && hd.id.length === 1) continue;
+        const r = isSel ? 5 : 3.5;
+        ctx.fillStyle = isSel ? '#ffffff' : 'rgba(255,255,255,0.75)';
+        ctx.strokeStyle = isSel ? '#0284c7' : (isEx ? '#b91c1c' : '#15803d');
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.rect(hd.x - r, hd.y - r, r * 2, r * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   };
 
-  for (const z of state.zones) drawOne(z);
-  if (previewRect) drawOne(previewRect, true);
+  state.zones.forEach((z, idx) => drawOne(z, idx));
+  if (previewRect) drawOne(previewRect, -1, true);
 }
 
 const roiCanvas = $('roiCanvas');
 roiCanvas.onmousedown = e => {
   const r = roiCanvas.getBoundingClientRect();
-  state.drawing = {
-    x1: ((e.clientX - r.left) / r.width) * 100,
-    y1: ((e.clientY - r.top) / r.height) * 100,
-  };
-};
-roiCanvas.onmousemove = e => {
-  if (!state.drawing) return;
-  const r = roiCanvas.getBoundingClientRect();
-  const x2 = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100));
-  const y2 = Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100));
-  drawZones({
-    name: 'New Zone', kind: $('drawKind').value,
-    x1: Math.min(state.drawing.x1, x2), y1: Math.min(state.drawing.y1, y2),
-    x2: Math.max(state.drawing.x1, x2), y2: Math.max(state.drawing.y1, y2),
-    enabled: true,
-  });
-};
-roiCanvas.onmouseup = e => {
-  if (!state.drawing) return;
-  const r = roiCanvas.getBoundingClientRect();
-  const x2 = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100));
-  const y2 = Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100));
-  const x1 = Math.min(state.drawing.x1, x2), y1 = Math.min(state.drawing.y1, y2);
-  const bx2 = Math.max(state.drawing.x1, x2), by2 = Math.max(state.drawing.y1, y2);
-  state.drawing = null;
-  if (bx2 - x1 > 2 && by2 - y1 > 2) {
-    const kind = $('drawKind').value;
-    const idx = state.zones.length + 1;
-    state.zones.push({
-      id: `${kind}_${idx}_${Date.now() % 1000}`,
-      name: kind === 'exclude' ? `Exclude ${idx}` : `Nest ${idx}`,
-      kind, x1: +x1.toFixed(1), y1: +y1.toFixed(1), x2: +bx2.toFixed(1), y2: +by2.toFixed(1),
-      enabled: true,
-    });
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const hit = hitTestZones(px, py, r.width, r.height);
+  const pctX = Math.max(0, Math.min(100, (px / r.width) * 100));
+  const pctY = Math.max(0, Math.min(100, (py / r.height) * 100));
+  if (hit.type === 'resize' || hit.type === 'move') {
+    state.selectedZone = hit.idx;
+    const z = state.zones[hit.idx];
+    state.dragOp = { ...hit, startX: pctX, startY: pctY, orig: { x1: z.x1, y1: z.y1, x2: z.x2, y2: z.y2 } };
+    renderZoneList();
+    drawZones();
+  } else {
+    state.selectedZone = -1;
+    state.dragOp = { type: 'draw', startX: pctX, startY: pctY };
     renderZoneList();
   }
-  drawZones();
 };
+
+roiCanvas.onmousemove = e => {
+  const r = roiCanvas.getBoundingClientRect();
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const pctX = Math.max(0, Math.min(100, (px / r.width) * 100));
+  const pctY = Math.max(0, Math.min(100, (py / r.height) * 100));
+
+  if (!state.dragOp) {
+    roiCanvas.style.cursor = hitTestZones(px, py, r.width, r.height).cur;
+    return;
+  }
+  const op = state.dragOp;
+  if (op.type === 'draw') {
+    drawZones({
+      name: 'New Zone', kind: $('drawKind').value,
+      x1: Math.min(op.startX, pctX), y1: Math.min(op.startY, pctY),
+      x2: Math.max(op.startX, pctX), y2: Math.max(op.startY, pctY),
+      enabled: true,
+    });
+    return;
+  }
+  const z = state.zones[op.idx];
+  const o = op.orig;
+  if (op.type === 'move') {
+    const w = o.x2 - o.x1, h = o.y2 - o.y1;
+    let dx = pctX - op.startX, dy = pctY - op.startY;
+    dx = Math.max(-o.x1, Math.min(100 - o.x2, dx));
+    dy = Math.max(-o.y1, Math.min(100 - o.y2, dy));
+    z.x1 = +(o.x1 + dx).toFixed(1); z.x2 = +(o.x1 + dx + w).toFixed(1);
+    z.y1 = +(o.y1 + dy).toFixed(1); z.y2 = +(o.y1 + dy + h).toFixed(1);
+  } else if (op.type === 'resize') {
+    let { x1, y1, x2, y2 } = o;
+    if (op.handle.includes('w')) x1 = Math.min(x2 - 2, pctX);
+    if (op.handle.includes('e')) x2 = Math.max(x1 + 2, pctX);
+    if (op.handle.includes('n')) y1 = Math.min(y2 - 2, pctY);
+    if (op.handle.includes('s')) y2 = Math.max(y1 + 2, pctY);
+    z.x1 = +x1.toFixed(1); z.y1 = +y1.toFixed(1); z.x2 = +x2.toFixed(1); z.y2 = +y2.toFixed(1);
+  }
+  state.zonesDirty = true;
+  drawZones();
+  const coordEl = document.querySelector(`[data-zcoord="${op.idx}"]`);
+  if (coordEl) coordEl.textContent = `${z.x1}%,${z.y1}% → ${z.x2}%,${z.y2}%`;
+};
+
+window.addEventListener('mouseup', e => {
+  if (!state.dragOp) return;
+  const op = state.dragOp;
+  state.dragOp = null;
+  if (op.type === 'draw') {
+    const r = roiCanvas.getBoundingClientRect();
+    const pctX = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100));
+    const pctY = Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100));
+    const x1 = Math.min(op.startX, pctX), y1 = Math.min(op.startY, pctY);
+    const x2 = Math.max(op.startX, pctX), y2 = Math.max(op.startY, pctY);
+    if (x2 - x1 > 2 && y2 - y1 > 2) {
+      const kind = $('drawKind').value;
+      const idx = state.zones.length + 1;
+      state.zones.push({
+        id: `${kind}_${idx}_${Date.now() % 1000}`,
+        name: kind === 'exclude' ? `Exclude ${idx}` : `Nest ${idx}`,
+        kind, x1: +x1.toFixed(1), y1: +y1.toFixed(1), x2: +x2.toFixed(1), y2: +y2.toFixed(1),
+        enabled: true,
+      });
+      state.selectedZone = state.zones.length - 1;
+      state.zonesDirty = true;
+    }
+  }
+  if (!state.zonesDirty) {
+    renderZoneList();
+    drawZones();
+  }
+});
 
 function renderZoneList() {
   const el = $('zoneList');
   el.innerHTML = state.zones.map((z, idx) => `
-    <div class="zone-item">
+    <div class="zone-item" data-zcard="${idx}" style="${idx===state.selectedZone?'border-color:var(--accent);background:#172740':''}">
       <div class="zone-head">
         <input type="text" value="${z.name}" data-zname="${idx}" style="flex:1"/>
         <select data-zkind="${idx}">
@@ -295,19 +403,37 @@ function renderZoneList() {
         <label style="display:inline-flex;gap:5px;align-items:center">
           <input type="checkbox" data-zen="${idx}" ${z.enabled?'checked':''}/> Enabled
         </label>
-        <span>${z.x1}%,${z.y1}% → ${z.x2}%,${z.y2}%</span>
+        <span data-zcoord="${idx}">${z.x1}%,${z.y1}% → ${z.x2}%,${z.y2}%</span>
         <button class="btn sm danger" data-zdel="${idx}">Remove</button>
       </div>
     </div>`).join('');
-  el.querySelectorAll('[data-zname]').forEach(i => i.oninput = () => { state.zones[i.dataset.zname].name = i.value; drawZones(); });
-  el.querySelectorAll('[data-zkind]').forEach(s => s.onchange = () => { state.zones[s.dataset.zkind].kind = s.value; drawZones(); });
-  el.querySelectorAll('[data-zen]').forEach(c => c.onchange = () => { state.zones[c.dataset.zen].enabled = c.checked; drawZones(); });
-  el.querySelectorAll('[data-zdel]').forEach(b => b.onclick = () => { state.zones.splice(Number(b.dataset.zdel), 1); renderZoneList(); drawZones(); });
+  el.querySelectorAll('[data-zcard]').forEach(card => card.onclick = ev => {
+    if (ev.target.tagName === 'BUTTON') return;
+    state.selectedZone = Number(card.dataset.zcard);
+    drawZones();
+    el.querySelectorAll('[data-zcard]').forEach(c => {
+      const sel = Number(c.dataset.zcard) === state.selectedZone;
+      c.style.borderColor = sel ? 'var(--accent)' : '';
+      c.style.background = sel ? '#172740' : '';
+    });
+  });
+  el.querySelectorAll('[data-zname]').forEach(i => i.oninput = () => { state.zones[i.dataset.zname].name = i.value; state.zonesDirty = true; drawZones(); });
+  el.querySelectorAll('[data-zkind]').forEach(s => s.onchange = () => { state.zones[s.dataset.zkind].kind = s.value; state.zonesDirty = true; drawZones(); });
+  el.querySelectorAll('[data-zen]').forEach(c => c.onchange = () => { state.zones[c.dataset.zen].enabled = c.checked; state.zonesDirty = true; drawZones(); });
+  el.querySelectorAll('[data-zdel]').forEach(b => b.onclick = () => {
+    const idx = Number(b.dataset.zdel);
+    state.zones.splice(idx, 1);
+    if (state.selectedZone === idx) state.selectedZone = -1;
+    else if (state.selectedZone > idx) state.selectedZone--;
+    state.zonesDirty = true;
+    renderZoneList(); drawZones();
+  });
 }
 
 $('btnReloadLive').onclick = loadLiveFrame;
 $('btnSaveZones').onclick = async () => {
   await api('api/zones', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ zones: state.zones }) });
+  state.zonesDirty = false;
   $('zoneMsg').textContent = 'Saved — worker & HA MQTT zones updated!';
   setTimeout(() => $('zoneMsg').textContent = '', 3500);
   await loadOverview();

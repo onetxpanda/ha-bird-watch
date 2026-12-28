@@ -18,8 +18,8 @@ from .species import merge_species_lists
 # Users can drag, resize, add, or delete any zone directly on the live camera view.
 DEFAULT_ZONES: list[dict[str, Any]] = [
     {
-        "id": "left_pouch",
-        "name": "Left Pouch",
+        "id": "left_nest",
+        "name": "Left Nest",
         "kind": "nest",
         "x1": 3.0,
         "y1": 8.0,
@@ -38,8 +38,8 @@ DEFAULT_ZONES: list[dict[str, Any]] = [
         "enabled": True,
     },
     {
-        "id": "right_pouch",
-        "name": "Right Pouch",
+        "id": "right_nest",
+        "name": "Right Nest",
         "kind": "nest",
         "x1": 84.0,
         "y1": 6.0,
@@ -51,10 +51,10 @@ DEFAULT_ZONES: list[dict[str, Any]] = [
         "id": "street_exclude",
         "name": "Street & Yard (Exclude)",
         "kind": "exclude",
-        "x1": 46.0,
-        "y1": 28.0,
-        "x2": 86.0,
-        "y2": 92.0,
+        "x1": 45.0,
+        "y1": 20.0,
+        "x2": 92.0,
+        "y2": 100.0,
         "enabled": True,
     },
 ]
