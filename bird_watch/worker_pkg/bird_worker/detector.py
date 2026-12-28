@@ -86,12 +86,13 @@ class BirdDetector:
     def release_gpu(self) -> None:
         self.to("cpu")
 
-    def _has_motion(self, img: Image.Image, zones: list[dict[str, Any]]) -> bool:
-        """Fast 320x180 motion check inside active areas (ignoring exclude zones)."""
+    def _motion_regions(self, img: Image.Image, zones: list[dict[str, Any]]) -> tuple[set[str], bool]:
+        """Fast 320x180 motion check returning (active_nest_zone_ids, global_porch_motion)."""
         thumb = np.asarray(img.resize((320, 180)).convert("L"), dtype=np.int16)
         if self._prev_thumb is None or self._prev_thumb.shape != thumb.shape:
             self._prev_thumb = thumb
-            return True
+            all_nests = {str(z["id"]) for z in zones if z.get("kind") == "nest" and z.get("enabled", True)}
+            return all_nests, True
         diff = np.abs(thumb - self._prev_thumb)
         self._prev_thumb = thumb
         # Mask out exclude zones
@@ -100,15 +101,16 @@ class BirdDetector:
                 x1, y1 = int(z["x1"] * 3.2), int(z["y1"] * 1.8)
                 x2, y2 = int(z["x2"] * 3.2), int(z["y2"] * 1.8)
                 diff[y1:y2, x1:x2] = 0
-        # Trigger if any nest ROI has local pixel change OR global porch has motion
+        active_nests: set[str] = set()
         for z in zones:
             if z.get("kind") == "nest" and z.get("enabled", True):
                 x1, y1 = max(0, int(z["x1"] * 3.2)), max(0, int(z["y1"] * 1.8))
                 x2, y2 = min(320, int(z["x2"] * 3.2)), min(180, int(z["y2"] * 1.8))
                 roi_d = diff[y1:y2, x1:x2]
                 if roi_d.size > 0 and float(np.mean(roi_d > 14)) > 0.015:
-                    return True
-        return float(np.mean(diff > 16)) > 0.004
+                    active_nests.add(str(z["id"]))
+        global_motion = float(np.mean(diff > 18)) > 0.006
+        return active_nests, global_motion
 
     def _update_bg(self, frame_gray: np.ndarray, exclude_boxes: list[list[float]], w: int, h: int) -> None:
         """Slowly update running empty-scene background model outside active bird detections."""
@@ -154,17 +156,22 @@ class BirdDetector:
         frame_gray = np.asarray(img.resize((640, 360)).convert("L"), dtype=np.float32)
 
         now = time.monotonic()
-        if not force_scan and (now - self._last_full_scan) < 60.0:
-            if not self._has_motion(img, zones):
-                self._update_bg(frame_gray, [], w, h)
-                return []
-        self._last_full_scan = now
+        sweep_interval = 120.0 if self._device == "cpu" else 60.0
+        full_sweep = force_scan or (now - self._last_full_scan) >= sweep_interval
+        active_nests, global_motion = self._motion_regions(img, zones)
+        if not full_sweep and not active_nests and not global_motion:
+            self._update_bg(frame_gray, [], w, h)
+            return []
+        if full_sweep:
+            self._last_full_scan = now
 
         raw_dets: list[dict[str, Any]] = []
 
-        # 1. Native-resolution Nest ROI crops (zero 4K downscaling loss for small nesting birds!)
+        # 1. Native-resolution Nest ROI crops (only zones with motion unless full sweep)
         nest_zones = [z for z in zones if z.get("kind") == "nest" and z.get("enabled", True)]
         for z in nest_zones:
+            if not full_sweep and str(z["id"]) not in active_nests:
+                continue
             zx1 = max(0, int((z["x1"] / 100.0) * w))
             zy1 = max(0, int((z["y1"] / 100.0) * h))
             zx2 = min(w, int((z["x2"] / 100.0) * w))
@@ -198,53 +205,55 @@ class BirdDetector:
                     }
                 )
 
-        # 2. Masked full-frame pass (catches birds on brick pillars / porch outside nest boxes)
+        # 2. Masked full-frame pass (only on global porch motion or periodic full sweep)
         exclude_zones = [z for z in zones if z.get("kind") == "exclude" and z.get("enabled", True)]
-        full_in = img.copy() if exclude_zones else img
-        if exclude_zones:
-            draw = ImageDraw.Draw(full_in)
-            for z in exclude_zones:
-                draw.rectangle(
-                    [
-                        int((z["x1"] / 100.0) * w),
-                        int((z["y1"] / 100.0) * h),
-                        int((z["x2"] / 100.0) * w),
-                        int((z["y2"] / 100.0) * h),
-                    ],
-                    fill=(114, 114, 114),
-                )
-        res_full = self.model.predict(
-            full_in,
-            classes=[COCO_BIRD_CLASS],
-            conf=conf_thresh,
-            imgsz=1280,
-            device=self._device,
-            verbose=False,
-        )
-        for box in res_full[0].boxes:
-            bx1, by1, bx2, by2 = box.xyxy[0].tolist()
-            cx_pct = ((bx1 + bx2) / 2.0) / w * 100.0
-            cy_pct = ((by1 + by2) / 2.0) / h * 100.0
-            # Drop if center falls inside an exclude zone
-            if any(
-                z["x1"] <= cx_pct <= z["x2"] and z["y1"] <= cy_pct <= z["y2"]
-                for z in exclude_zones
-            ):
-                continue
-            matched_id, matched_name = "", "Porch"
-            for z in nest_zones:
-                if z["x1"] <= cx_pct <= z["x2"] and z["y1"] <= cy_pct <= z["y2"]:
-                    matched_id, matched_name = z["id"], z["name"]
-                    break
-            raw_dets.append(
-                {
-                    "bbox": [bx1, by1, bx2, by2],
-                    "conf": float(box.conf[0]),
-                    "zone_id": matched_id,
-                    "zone_name": matched_name,
-                    "from_roi": False,
-                }
+        if full_sweep or global_motion:
+            full_in = img.copy() if exclude_zones else img
+            if exclude_zones:
+                draw = ImageDraw.Draw(full_in)
+                for z in exclude_zones:
+                    draw.rectangle(
+                        [
+                            int((z["x1"] / 100.0) * w),
+                            int((z["y1"] / 100.0) * h),
+                            int((z["x2"] / 100.0) * w),
+                            int((z["y2"] / 100.0) * h),
+                        ],
+                        fill=(114, 114, 114),
+                    )
+            full_imgsz = 960 if self._device == "cpu" else 1280
+            res_full = self.model.predict(
+                full_in,
+                classes=[COCO_BIRD_CLASS],
+                conf=conf_thresh,
+                imgsz=full_imgsz,
+                device=self._device,
+                verbose=False,
             )
+            for box in res_full[0].boxes:
+                bx1, by1, bx2, by2 = box.xyxy[0].tolist()
+                cx_pct = ((bx1 + bx2) / 2.0) / w * 100.0
+                cy_pct = ((by1 + by2) / 2.0) / h * 100.0
+                # Drop if center falls inside an exclude zone
+                if any(
+                    z["x1"] <= cx_pct <= z["x2"] and z["y1"] <= cy_pct <= z["y2"]
+                    for z in exclude_zones
+                ):
+                    continue
+                matched_id, matched_name = "", "Porch"
+                for z in nest_zones:
+                    if z["x1"] <= cx_pct <= z["x2"] and z["y1"] <= cy_pct <= z["y2"]:
+                        matched_id, matched_name = z["id"], z["name"]
+                        break
+                raw_dets.append(
+                    {
+                        "bbox": [bx1, by1, bx2, by2],
+                        "conf": float(box.conf[0]),
+                        "zone_id": matched_id,
+                        "zone_name": matched_name,
+                        "from_roi": False,
+                    }
+                )
 
         # 3. NMS deduplicate + reject static empty-nest background detections
         raw_dets.sort(key=lambda d: (1 if d["from_roi"] else 0, d["conf"]), reverse=True)

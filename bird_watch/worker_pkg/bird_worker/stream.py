@@ -18,13 +18,13 @@ ERR_GRACE_S = 0.35
 
 
 class KeyframeStream:
-    """Reads native-resolution keyframes from go2rtc RTSP via ffmpeg, rejecting corrupt frames."""
+    """Reads native-resolution keyframes from go2rtc RTSP via ffmpeg rawvideo (zero MJPEG re-encode)."""
 
     def __init__(self, rtsp_url: str) -> None:
         self.rtsp_url = rtsp_url
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._latest: tuple[float, bytes, float] | None = None  # (ts, jpeg_bytes, prev_ts)
+        self._latest: tuple[float, int, int, bytes, float] | None = None  # (ts, w, h, rgb24, prev_ts)
         self._errors: collections.deque[tuple[float, str]] = collections.deque(maxlen=200)
         self._proc: subprocess.Popen[bytes] | None = None
         self.frames_received = 0
@@ -55,9 +55,47 @@ class KeyframeStream:
                 log.warning("ffmpeg stderr (%s): %s", self.rtsp_url, line[:240])
                 last_log = now
 
+    def _probe_dimensions(self) -> tuple[int, int] | None:
+        cmd = [
+            "ffprobe",
+            "-v",
+            "error",
+            "-rtsp_transport",
+            "tcp",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+            self.rtsp_url,
+        ]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
+            if r.returncode != 0:
+                return None
+            for line in r.stdout.splitlines():
+                line = line.strip()
+                if "x" in line:
+                    ws, hs = line.split("x", 1)
+                    w, h = int(ws), int(hs)
+                    if w >= 320 and h >= 180:
+                        return w, h
+        except Exception as exc:
+            log.warning("ffprobe failed (%s): %s", self.rtsp_url, exc)
+        return None
+
     def _run(self) -> None:
         backoff = 2.0
         while not self._stop.is_set():
+            dims = self._probe_dimensions()
+            if not dims:
+                log.warning("Could not probe stream dimensions (%s); retrying in %.0fs", self.rtsp_url, backoff)
+                self._stop.wait(backoff)
+                backoff = min(30.0, backoff * 1.5)
+                continue
+            w, h = dims
+            frame_bytes = w * h * 3
             cmd = [
                 "ffmpeg",
                 "-nostdin",
@@ -71,19 +109,17 @@ class KeyframeStream:
                 "-i",
                 self.rtsp_url,
                 "-an",
+                "-fps_mode",
+                "passthrough",
                 "-vf",
-                "format=yuvj420p",
-                "-strict",
-                "unofficial",
+                "setpts=N/TB",
                 "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "-q:v",
-                "2",
-                "-",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
             ]
-            log.info("Starting keyframe stream: %s", self.rtsp_url)
+            log.info("Starting keyframe stream (%dx%d raw rgb24): %s", w, h, self.rtsp_url)
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             except Exception as exc:
@@ -96,34 +132,30 @@ class KeyframeStream:
             t_err = threading.Thread(target=self._stderr_reader, args=(proc.stderr,), daemon=True)
             t_err.start()
 
-            buf = bytearray()
+            buf = bytearray(frame_bytes)
+            mv = memoryview(buf)
             prev_ts = time.monotonic()
             assert proc.stdout is not None
             try:
                 while not self._stop.is_set():
-                    chunk = proc.stdout.read(65536)
-                    if not chunk:
+                    got = 0
+                    eof = False
+                    while got < frame_bytes and not self._stop.is_set():
+                        n = proc.stdout.readinto(mv[got:])
+                        if not n:
+                            eof = True
+                            break
+                        got += n
+                    if eof or got < frame_bytes:
                         break
-                    buf.extend(chunk)
-                    while True:
-                        soi = buf.find(b"\xff\xd8")
-                        if soi < 0:
-                            buf.clear()
-                            break
-                        if soi > 0:
-                            del buf[:soi]
-                        eoi = buf.find(b"\xff\xd9", 2)
-                        if eoi < 0:
-                            break
-                        jpg = bytes(buf[: eoi + 2])
-                        del buf[: eoi + 2]
-                        now = time.monotonic()
-                        with self._lock:
-                            self._latest = (now, jpg, prev_ts)
-                            self.frames_received += 1
-                            self.connected = True
-                        prev_ts = now
-                        backoff = 2.0
+                    raw = bytes(buf)
+                    now = time.monotonic()
+                    with self._lock:
+                        self._latest = (now, w, h, raw, prev_ts)
+                        self.frames_received += 1
+                        self.connected = True
+                    prev_ts = now
+                    backoff = 2.0
             finally:
                 self.connected = False
                 if proc.poll() is None:
@@ -138,13 +170,13 @@ class KeyframeStream:
                 self._stop.wait(backoff)
                 backoff = min(30.0, backoff * 1.5)
 
-    def get_clean_frame(self, last_used_ts: float = 0.0) -> tuple[float, bytes] | None:
-        """Return (monotonic_ts, jpeg_bytes) if a fresh, uncorrupted keyframe is available."""
+    def get_clean_frame(self, last_used_ts: float = 0.0) -> tuple[float, int, int, bytes] | None:
+        """Return (monotonic_ts, width, height, rgb24_bytes) if a fresh, uncorrupted keyframe is available."""
         with self._lock:
             item = self._latest
             if item is None:
                 return None
-            ts, jpg, prev_ts = item
+            ts, w, h, raw, prev_ts = item
             if ts <= last_used_ts:
                 return None
             # Wait briefly so trailing ffmpeg decode errors have a chance to arrive
@@ -155,7 +187,7 @@ class KeyframeStream:
                 if prev_ts - 0.1 <= ets <= ts + ERR_GRACE_S:
                     self.corrupt_skipped += 1
                     return None
-            return ts, jpg
+            return ts, w, h, raw
 
 
 class RollingClipBuffer:
