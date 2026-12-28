@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -57,32 +58,35 @@ class KeyframeStream:
 
     def _probe_dimensions(self) -> tuple[int, int] | None:
         cmd = [
-            "ffprobe",
-            "-v",
-            "error",
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "info",
             "-rtsp_transport",
             "tcp",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height",
-            "-of",
-            "csv=p=0:s=x",
+            "-timeout",
+            "8000000",
+            "-skip_frame",
+            "nokey",
+            "-i",
             self.rtsp_url,
+            "-an",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
         ]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
-            if r.returncode != 0:
-                return None
-            for line in r.stdout.splitlines():
-                line = line.strip()
-                if "x" in line:
-                    ws, hs = line.split("x", 1)
-                    w, h = int(ws), int(hs)
-                    if w >= 320 and h >= 180:
-                        return w, h
+            m = re.search(r"Video:[^\n]*?,\s*(\d{3,5})x(\d{3,5})", r.stderr or "")
+            if m:
+                w, h = int(m.group(1)), int(m.group(2))
+                if w >= 320 and h >= 180:
+                    return w, h
         except Exception as exc:
-            log.warning("ffprobe failed (%s): %s", self.rtsp_url, exc)
+            log.warning("Stream dimension probe failed (%s): %s", self.rtsp_url, exc)
         return None
 
     def _run(self) -> None:
@@ -104,6 +108,8 @@ class KeyframeStream:
                 "repeat+error",
                 "-rtsp_transport",
                 "tcp",
+                "-timeout",
+                "10000000",
                 "-skip_frame",
                 "nokey",
                 "-i",
