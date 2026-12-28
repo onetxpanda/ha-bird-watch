@@ -281,19 +281,24 @@ class BirdWatchWorker:
         clip_mp4: bytes | None = None
         clip_crop_mp4: bytes | None = None
         sampled_jpgs: list[bytes] = []
+        zone_obj = next(
+            (z for z in (self.cfg.get("zones") or []) if z.get("id") == visit.zone_id),
+            None,
+        )
+        zone_pct = (
+            [float(zone_obj["x1"]), float(zone_obj["y1"]), float(zone_obj["x2"]), float(zone_obj["y2"])]
+            if zone_obj
+            else None
+        )
         best_seed = max(visit.frames, key=lambda f: f["yolo_conf"]) if visit.frames else None
         crop_pct = best_seed["bbox_pct"] if best_seed else None
         if self.clips:
             clip_mp4, clip_crop_mp4, sampled_jpgs = self.clips.extract_visit_media(
-                max_segments=2, sample_fps=3.0, max_frames=12, crop_pct=crop_pct
+                max_segments=2, sample_fps=3.0, max_frames=12, crop_pct=crop_pct, zone_pct=zone_pct
             )
 
         # Mine the actual 20fps visit clip for a sharper perched frame than the sparse keyframes
         if sampled_jpgs:
-            zone_obj = next(
-                (z for z in (self.cfg.get("zones") or []) if z.get("id") == visit.zone_id),
-                None,
-            )
             conf_t = max(0.25, float(self.cfg.get("yolo_confidence") or 0.30) - 0.05)
             mined = 0
             for jb in sampled_jpgs:

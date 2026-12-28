@@ -56,7 +56,7 @@ def make_display_crop(
     ch = cw / aspect
 
     x1 = max(0.0, min(w - cw, cx - cw / 2.0))
-    y1 = max(0.0, min(h - ch, cy - ch * 0.42))
+    y1 = max(0.0, min(h - ch, cy - ch / 2.0))
     return img.crop((int(round(x1)), int(round(y1)), int(round(x1 + cw)), int(round(y1 + ch))))
 
 

@@ -232,6 +232,7 @@ class RollingClipBuffer:
         sample_fps: float = 3.0,
         max_frames: int = 12,
         crop_pct: list[float] | None = None,
+        zone_pct: list[float] | None = None,
     ) -> tuple[bytes | None, bytes | None, list[bytes]]:
         """Stitch recent ring segments into full + native-4K close-up MP4s and sample native-4K JPEGs."""
         segs = sorted(
@@ -299,10 +300,23 @@ class RollingClipBuffer:
                 else None
             )
 
-            # Encode native-4K close-up video matching make_display_crop (16:10, >=448x280, slight downward nest bias)
+            # Encode native-4K close-up video framing the full nest zone (union with bird bbox) or generous bird box
             crop_mp4_bytes: bytes | None = None
-            if crop_pct and len(crop_pct) == 4:
-                x1p, y1p, x2p, y2p = [float(v) for v in crop_pct]
+            has_zone = bool(zone_pct and len(zone_pct) == 4)
+            has_bbox = bool(crop_pct and len(crop_pct) == 4)
+            if has_zone or has_bbox:
+                if has_zone and has_bbox:
+                    x1p = min(float(zone_pct[0]), float(crop_pct[0]))  # type: ignore[index]
+                    y1p = min(float(zone_pct[1]), float(crop_pct[1]))  # type: ignore[index]
+                    x2p = max(float(zone_pct[2]), float(crop_pct[2]))  # type: ignore[index]
+                    y2p = max(float(zone_pct[3]), float(crop_pct[3]))  # type: ignore[index]
+                    w_mult, h_mult = 1.15, 1.12
+                elif has_zone:
+                    x1p, y1p, x2p, y2p = [float(v) for v in zone_pct]  # type: ignore[union-attr]
+                    w_mult, h_mult = 1.15, 1.12
+                else:
+                    x1p, y1p, x2p, y2p = [float(v) for v in crop_pct]  # type: ignore[union-attr]
+                    w_mult, h_mult = 3.0, 2.6
                 cxp = (x1p + x2p) / 200.0
                 cyp = (y1p + y2p) / 200.0
                 bwp = max(0.01, (x2p - x1p) / 100.0)
@@ -310,10 +324,10 @@ class RollingClipBuffer:
                 # Compute crop expression dynamically from input iw/ih so it works at any source resolution
                 vf_crop = (
                     f"crop="
-                    f"w='trunc(min(iw,min(ih*1.6,max(448,max(iw*{bwp:.4f}*2.2,ih*{bhp:.4f}*1.85*1.6))))/2)*2':"
-                    f"h='trunc(min(ih,min(iw/1.6,max(280,max(iw*{bwp:.4f}*2.2/1.6,ih*{bhp:.4f}*1.85))))/2)*2':"
+                    f"w='trunc(min(iw,min(ih*1.6,max(640,max(iw*{bwp:.4f}*{w_mult:.2f},ih*{bhp:.4f}*{h_mult:.2f}*1.6))))/2)*2':"
+                    f"h='trunc(min(ih,min(iw/1.6,max(400,max(iw*{bwp:.4f}*{w_mult:.2f}/1.6,ih*{bhp:.4f}*{h_mult:.2f}))))/2)*2':"
                     f"x='max(0,min(iw-ow,iw*{cxp:.4f}-ow/2))':"
-                    f"y='max(0,min(ih-oh,ih*{cyp:.4f}-oh*0.42))'"
+                    f"y='max(0,min(ih-oh,ih*{cyp:.4f}-oh/2))'"
                 )
                 out_crop = tdp / "visit_crop.mp4"
                 ccmd = [

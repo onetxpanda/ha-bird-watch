@@ -693,12 +693,15 @@ class BirdWatchApp:
         if crop_bytes and s.get("crop_path"):
             (self.db.media_dir / s["crop_path"]).write_bytes(crop_bytes)
         if clip_crop_bytes:
-            rel = s.get("clip_crop_path") or ""
-            if not rel:
-                base_clip = s.get("clip_path") or f"clips/{int(s['ts'])}_{sid}.mp4"
-                rel = base_clip.replace(".mp4", "_crop.mp4") if base_clip.endswith(".mp4") else f"clips/{int(s['ts'])}_{sid}_crop.mp4"
+            old_rel = s.get("clip_crop_path") or ""
+            rel = f"clips/{int(s['ts'])}_{secrets.token_hex(4)}_crop.mp4"
             (self.db.media_dir / rel).write_bytes(clip_crop_bytes)
             self.db.update_sighting_clip_crop(sid, rel)
+            if old_rel and old_rel != rel:
+                try:
+                    (self.db.media_dir / old_rel).unlink(missing_ok=True)
+                except OSError:
+                    pass
         stats = self.db.stats_summary()
         if stats.get("latest") and stats["latest"]["id"] == sid and (crop_bytes or full_bytes):
             self.mqtt.publish_sighting(s, stats, crop_bytes=crop_bytes or full_bytes)
