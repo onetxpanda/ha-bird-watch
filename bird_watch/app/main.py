@@ -712,6 +712,7 @@ class BirdWatchApp:
         reader = await request.multipart()
         full_bytes: bytes | None = None
         crop_bytes: bytes | None = None
+        clip_bytes: bytes | None = None
         clip_crop_bytes: bytes | None = None
         while True:
             part = await reader.next()
@@ -721,12 +722,24 @@ class BirdWatchApp:
                 full_bytes = await part.read()
             elif part.name == "crop":
                 crop_bytes = await part.read()
+            elif part.name == "clip":
+                clip_bytes = await part.read()
             elif part.name == "clip_crop":
                 clip_crop_bytes = await part.read()
         if full_bytes and s.get("full_path"):
             (self.db.media_dir / s["full_path"]).write_bytes(full_bytes)
         if crop_bytes and s.get("crop_path"):
             (self.db.media_dir / s["crop_path"]).write_bytes(crop_bytes)
+        if clip_bytes:
+            old_rel = s.get("clip_path") or ""
+            rel = f"clips/{int(s['ts'])}_{secrets.token_hex(4)}.mp4"
+            (self.db.media_dir / rel).write_bytes(clip_bytes)
+            self.db.update_sighting_clip(sid, rel)
+            if old_rel and old_rel != rel:
+                try:
+                    (self.db.media_dir / old_rel).unlink(missing_ok=True)
+                except OSError:
+                    pass
         if clip_crop_bytes:
             old_rel = s.get("clip_crop_path") or ""
             rel = f"clips/{int(s['ts'])}_{secrets.token_hex(4)}_crop.mp4"

@@ -524,6 +524,11 @@ class BirdWatchDB:
             self._conn.commit()
             return self.get_sighting(sid)
 
+    def update_sighting_clip(self, sid: int, clip_path: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE sightings SET clip_path=? WHERE id=?", (clip_path, sid))
+            self._conn.commit()
+
     def update_sighting_clip_crop(self, sid: int, clip_crop_path: str) -> None:
         with self._lock:
             self._conn.execute("UPDATE sightings SET clip_crop_path=? WHERE id=?", (clip_crop_path, sid))
