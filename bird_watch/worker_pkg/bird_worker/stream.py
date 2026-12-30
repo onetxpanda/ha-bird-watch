@@ -231,6 +231,8 @@ class RollingClipBuffer:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-use_wallclock_as_timestamps",
+                "1",
                 "-rtsp_transport",
                 "tcp",
                 "-i",
@@ -259,6 +261,32 @@ class RollingClipBuffer:
             if not self._stop.is_set():
                 self._stop.wait(backoff)
                 backoff = min(30.0, backoff * 1.5)
+
+    @staticmethod
+    def _mp4_has_video(path: Path) -> bool:
+        if not path.is_file() or path.stat().st_size <= 5000:
+            return False
+        try:
+            pr = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "default=nw=1:nk=1",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            return pr.returncode == 0 and "video" in (pr.stdout or "")
+        except Exception:
+            return False
 
     def extract_recent_mp4(self, max_segments: int = 2) -> bytes | None:
         clip_mp4, _, _ = self.extract_visit_media(max_segments=max_segments, sample_fps=0.0)
@@ -304,14 +332,22 @@ class RollingClipBuffer:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-fflags",
+                "+genpts",
                 "-f",
                 "concat",
                 "-safe",
                 "0",
                 "-i",
                 str(list_file),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
                 "-vf",
-                "scale='min(1920,iw)':-2",
+                "setpts=PTS-STARTPTS,scale='min(1920,iw)':-2",
+                "-af",
+                "aresample=async=1:first_pts=0",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -332,11 +368,13 @@ class RollingClipBuffer:
                 str(out_mp4),
             ]
             r = subprocess.run(cmd, capture_output=True, timeout=25)
-            mp4_bytes = (
-                out_mp4.read_bytes()
-                if r.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 5000
-                else None
-            )
+            mp4_bytes = out_mp4.read_bytes() if r.returncode == 0 and self._mp4_has_video(out_mp4) else None
+            if mp4_bytes is None:
+                log.warning(
+                    "Full visit MP4 missing video track (rc=%d, err=%s)",
+                    r.returncode,
+                    (r.stderr or b"").decode("utf-8", errors="replace").strip()[:200],
+                )
 
             # Encode native-4K close-up video framing the full nest zone (union with bird bbox) or generous bird box
             crop_mp4_bytes: bytes | None = None
@@ -361,7 +399,7 @@ class RollingClipBuffer:
                 bhp = max(0.01, (y2p - y1p) / 100.0)
                 # Compute crop expression dynamically from input iw/ih so it works at any source resolution
                 vf_crop = (
-                    f"crop="
+                    f"setpts=PTS-STARTPTS,crop="
                     f"w='trunc(min(iw,min(ih*1.6,max(640,max(iw*{bwp:.4f}*{w_mult:.2f},ih*{bhp:.4f}*{h_mult:.2f}*1.6))))/2)*2':"
                     f"h='trunc(min(ih,min(iw/1.6,max(400,max(iw*{bwp:.4f}*{w_mult:.2f}/1.6,ih*{bhp:.4f}*{h_mult:.2f}))))/2)*2':"
                     f"x='max(0,min(iw-ow,iw*{cxp:.4f}-ow/2))':"
@@ -374,14 +412,22 @@ class RollingClipBuffer:
                     "-hide_banner",
                     "-loglevel",
                     "error",
+                    "-fflags",
+                    "+genpts",
                     "-f",
                     "concat",
                     "-safe",
                     "0",
                     "-i",
                     str(list_file),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
                     "-vf",
                     vf_crop,
+                    "-af",
+                    "aresample=async=1:first_pts=0",
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -402,7 +448,7 @@ class RollingClipBuffer:
                     str(out_crop),
                 ]
                 cr = subprocess.run(ccmd, capture_output=True, timeout=25)
-                if cr.returncode == 0 and out_crop.is_file() and out_crop.stat().st_size > 5000:
+                if cr.returncode == 0 and self._mp4_has_video(out_crop):
                     crop_mp4_bytes = out_crop.read_bytes()
 
             sampled_jpgs: list[bytes] = []
@@ -415,15 +461,19 @@ class RollingClipBuffer:
                     "-hide_banner",
                     "-loglevel",
                     "error",
+                    "-fflags",
+                    "+genpts",
                     "-f",
                     "concat",
                     "-safe",
                     "0",
                     "-i",
                     str(list_file),
+                    "-map",
+                    "0:v:0",
                     "-an",
                     "-vf",
-                    f"fps={sample_fps},format=yuvj420p",
+                    f"setpts=PTS-STARTPTS,fps={sample_fps},format=yuvj420p",
                     "-strict",
                     "unofficial",
                     "-frames:v",

@@ -529,6 +529,25 @@ class BirdWatchDB:
             self._conn.execute("UPDATE sightings SET clip_crop_path=? WHERE id=?", (clip_crop_path, sid))
             self._conn.commit()
 
+    def clear_sighting_clips(self, sid: int, clear_full: bool = False, clear_crop: bool = False) -> None:
+        sets: list[str] = []
+        if clear_full:
+            sets.append("clip_path=''")
+        if clear_crop:
+            sets.append("clip_crop_path=''")
+        if not sets:
+            return
+        with self._lock:
+            self._conn.execute(f"UPDATE sightings SET {', '.join(sets)} WHERE id=?", (sid,))
+            self._conn.commit()
+
+    def list_sightings_with_clips(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, clip_path, clip_crop_path FROM sightings WHERE clip_path != '' OR clip_crop_path != ''"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def list_sightings_missing_behavior(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

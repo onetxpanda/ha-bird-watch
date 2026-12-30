@@ -10,6 +10,7 @@ import logging
 import os
 import secrets
 import signal
+import subprocess
 import time
 import urllib.request
 from datetime import datetime
@@ -754,7 +755,52 @@ class BirdWatchApp:
             except Exception as exc:
                 log.warning("Prune error: %s", exc)
 
+    def _scrub_audio_only_clips(self) -> None:
+        """Clear any broken audio-only MP4s (e.g. from RTSP PTS drift) so UI falls back to sharp stills."""
+        for row in self.db.list_sightings_with_clips():
+            sid = int(row["id"])
+            clear_full = False
+            clear_crop = False
+            for col, flag_name in (("clip_path", "full"), ("clip_crop_path", "crop")):
+                rel = str(row.get(col) or "")
+                if not rel:
+                    continue
+                p = self.db.media_dir / rel
+                if not p.is_file():
+                    if flag_name == "full":
+                        clear_full = True
+                    else:
+                        clear_crop = True
+                    continue
+                # Only probe suspiciously tiny MP4s (<100 KB)
+                if p.stat().st_size >= 100_000:
+                    continue
+                try:
+                    pr = subprocess.run(
+                        [
+                            "ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=codec_type", "-of", "default=nw=1:nk=1", str(p),
+                        ],
+                        capture_output=True, text=True, timeout=6,
+                    )
+                    has_video = pr.returncode == 0 and "video" in (pr.stdout or "")
+                except Exception:
+                    has_video = True
+                if not has_video:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    if flag_name == "full":
+                        clear_full = True
+                    else:
+                        clear_crop = True
+            if clear_full or clear_crop:
+                self.db.clear_sighting_clips(sid, clear_full=clear_full, clear_crop=clear_crop)
+                log.info("Cleared broken audio-only clip(s) on sighting #%d (full=%s crop=%s)", sid, clear_full, clear_crop)
+
     async def run(self) -> None:
+        await asyncio.to_thread(self._scrub_audio_only_clips)
         self.mqtt.start(self.db.get_zones())
         self._bg_tasks.append(asyncio.create_task(self.birdnet.periodic_sync_loop(900.0)))
         self._bg_tasks.append(asyncio.create_task(self._live_cache_loop()))
