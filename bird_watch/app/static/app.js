@@ -230,6 +230,24 @@ function renderZoneFilter() {
   sel.value = cur;
 }
 
+function fmtBehavior(s) {
+  const b = s.behavior || '';
+  if (!b) return '';
+  if (b === 'switching_nests') {
+    if (s.from_zone && s.to_zone && s.from_zone !== s.to_zone) return `${s.from_zone} → ${s.to_zone}`;
+    return 'Switching nests';
+  }
+  if (b === 'arriving') return 'Arriving';
+  if (b === 'leaving') return 'Leaving';
+  if (b === 'flying_around') return 'Flying around';
+  return b.replace(/_/g, ' ');
+}
+
+function behaviorChip(s) {
+  const lbl = fmtBehavior(s);
+  return lbl ? `<span class="beh-chip ${s.behavior || ''}">${lbl}</span>` : '';
+}
+
 async function loadSightings(force = false) {
   const q = new URLSearchParams();
   if ($('fZone').value) q.set('zone_id', $('fZone').value);
@@ -279,7 +297,7 @@ async function loadSightings(force = false) {
           </div>
           <div class="meta">
             <span>${fmtTime(s.ts)}</span>
-            ${s.audio_confirmed ? `<span style="color:#86efac">Heard ${s.audio_source || 'BirdNET'}</span>` : `<span>${s.frames_voted}f</span>`}
+            ${behaviorChip(s) || (s.audio_confirmed ? `<span style="color:#86efac">Heard ${s.audio_source || 'BirdNET'}</span>` : `<span>${s.frames_voted}f</span>`)}
           </div>
           ${needsConfirm ? `<div class="cfoot"><button class="btn sm primary" data-verify="${s.id}">Confirm ✓</button><button class="btn sm" data-fp="${s.id}">Not a bird</button></div>` : ''}
         </div>
@@ -423,7 +441,8 @@ function openModal(sid) {
 
   $('mTitle').textContent = s.effective_species + (s.false_positive ? ' (FP)' : '');
   $('mConf').textContent = pct(s.fused_confidence);
-  $('mSub').innerHTML = `<span>${s.zone_name || 'Porch'}</span><span>·</span><span>${fmtTime(s.ts)}</span>${s.audio_confirmed ? `<span class="pill ok" style="padding:1px 7px;font-size:11px">Audio ✓</span>` : ''}`;
+  const behHtml = fmtBehavior(s) ? `<span class="beh-chip ${s.behavior || ''}">${fmtBehavior(s)}</span>` : '';
+  $('mSub').innerHTML = `<span>${s.zone_name || 'Porch'}</span><span>·</span><span>${fmtTime(s.ts)}</span>${behHtml}${s.audio_confirmed ? `<span class="pill ok" style="padding:1px 7px;font-size:11px">Audio ✓</span>` : ''}`;
 
   const modes = [];
   if (s.clip_crop_path) modes.push(['clip_crop', 'Close-up Video']);

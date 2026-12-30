@@ -20,6 +20,7 @@ import torch
 from PIL import Image
 
 from .arbiter_client import OpportunisticGPU
+from .behavior import classify_visit_behavior
 from .classifier import BioCLIPClassifier
 from .detector import BirdDetector
 from .stream import KeyframeStream, RollingClipBuffer
@@ -155,6 +156,7 @@ class BirdWatchWorker:
         self.visits_uploaded = 0
         self.active_visits: dict[str, VisitAccumulator] = {}
         self.zone_cooldown: dict[str, float] = {}
+        self.recent_zone_visits: dict[str, tuple[float, str]] = {}
 
     def _release_models(self) -> None:
         self.detector.release_gpu()
@@ -296,22 +298,30 @@ class BirdWatchWorker:
         crop_pct = best_seed["bbox_pct"] if best_seed else None
         if self.clips:
             clip_mp4, clip_crop_mp4, sampled_jpgs = self.clips.extract_visit_media(
-                max_segments=2, sample_fps=3.0, max_frames=12, crop_pct=crop_pct, zone_pct=zone_pct
+                max_segments=2, sample_fps=2.5, max_frames=20, crop_pct=crop_pct, zone_pct=zone_pct
             )
 
-        # Mine the actual 20fps visit clip for a sharper perched frame than the sparse keyframes
+        # Mine the actual 20fps visit clip for a sharper perched frame AND track behavior across full 8s clip
+        sampled_imgs: list[Image.Image] = []
+        primary_clip_dets: list[tuple[int, dict[str, Any]]] = []
+        conf_t = max(0.25, float(self.cfg.get("yolo_confidence") or 0.30) - 0.05)
         if sampled_jpgs:
-            conf_t = max(0.25, float(self.cfg.get("yolo_confidence") or 0.30) - 0.05)
             mined = 0
-            for jb in sampled_jpgs:
+            for idx, jb in enumerate(sampled_jpgs):
                 try:
                     cimg = Image.open(io.BytesIO(jb)).convert("RGB")
+                except Exception:
+                    continue
+                sampled_imgs.append(cimg)
+                fidx = len(sampled_imgs) - 1
+                try:
                     det = self.detector.detect_in_zone(cimg, zone_obj, conf_thresh=conf_t)
                     if not det:
                         continue
                     top5, fp_sim = self.classifier.classify_crop(det["crop_img"])
                     if fp_sim >= 0.86:
                         continue
+                    primary_clip_dets.append((fidx, det))
                     visit.add(cimg, det, top5)
                     mined += 1
                 except Exception:
@@ -319,8 +329,24 @@ class BirdWatchWorker:
             if mined:
                 log.info("Refined visit in %s with %d sharp video frames", visit.zone_name, mined)
 
+        beh = classify_visit_behavior(
+            sampled_frames=sampled_imgs,
+            zones=self.cfg.get("zones") or [],
+            primary_zone=zone_obj,
+            primary_dets=primary_clip_dets,
+            detector=self.detector,
+            conf_thresh=conf_t,
+            recent_zone_visits=self.recent_zone_visits,
+            visit_started_ts=visit.started_ts,
+        )
+        if visit.zone_id:
+            self.recent_zone_visits[visit.zone_id] = (visit.last_seen_ts, visit.zone_name)
+
         meta, full_jpg, crop_jpg = visit.finalize()
         meta["camera"] = self.cfg.get("stream_name") or "birds_camera"
+        meta["behavior"] = beh.get("behavior") or ""
+        meta["from_zone"] = beh.get("from_zone") or ""
+        meta["to_zone"] = beh.get("to_zone") or ""
         files: dict[str, Any] = {
             "meta": (None, __import__("json").dumps(meta), "application/json"),
             "full": ("full.jpg", full_jpg, "image/jpeg"),
@@ -336,13 +362,14 @@ class BirdWatchWorker:
             self.visits_uploaded += 1
             s = r.json().get("sighting") or {}
             log.info(
-                "Uploaded sighting #%s: %s (visual=%.2f fused=%.2f audio=%s zone=%s)",
+                "Uploaded sighting #%s: %s (visual=%.2f fused=%.2f audio=%s zone=%s behavior=%s)",
                 s.get("id"),
                 s.get("species"),
                 s.get("visual_confidence", 0),
                 s.get("fused_confidence", 0),
                 s.get("audio_confirmed"),
                 visit.zone_name,
+                s.get("behavior") or "-",
             )
         except Exception as exc:
             log.warning("Failed to upload sighting: %s", exc)

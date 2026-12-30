@@ -1,5 +1,5 @@
 name: Bird Watch
-version: "0.2.15"
+version: "0.2.16"
 slug: bird_watch
 description: Visual bird detection, BioCLIP-2 species classification, nest ROI monitoring, and BirdNET-Go audio-visual fusion.
 url: https://github.com/onetxpanda/ha-bird-watch

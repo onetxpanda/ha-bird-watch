@@ -169,6 +169,12 @@ class BirdWatchDB:
                 self._conn.execute("ALTER TABLE sightings ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
             if "clip_crop_path" not in cols:
                 self._conn.execute("ALTER TABLE sightings ADD COLUMN clip_crop_path TEXT NOT NULL DEFAULT ''")
+            if "behavior" not in cols:
+                self._conn.execute("ALTER TABLE sightings ADD COLUMN behavior TEXT NOT NULL DEFAULT ''")
+            if "from_zone" not in cols:
+                self._conn.execute("ALTER TABLE sightings ADD COLUMN from_zone TEXT NOT NULL DEFAULT ''")
+            if "to_zone" not in cols:
+                self._conn.execute("ALTER TABLE sightings ADD COLUMN to_zone TEXT NOT NULL DEFAULT ''")
             if self._get_kv("zones") is None:
                 self._set_kv("zones", DEFAULT_ZONES)
             if self._get_kv("species") is None:
@@ -308,8 +314,9 @@ class BirdWatchDB:
                     visual_confidence, fused_confidence, yolo_confidence,
                     visual_top_json, audio_confirmed, audio_species,
                     audio_confidence, audio_source, audio_delta_s,
-                    frames_voted, bbox_json, full_path, crop_path, clip_path, clip_crop_path, notes
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    frames_voted, bbox_json, full_path, crop_path, clip_path, clip_crop_path,
+                    behavior, from_zone, to_zone, notes
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     float(data.get("ts") or time.time()),
@@ -335,6 +342,9 @@ class BirdWatchDB:
                     str(data.get("crop_path") or ""),
                     str(data.get("clip_path") or ""),
                     str(data.get("clip_crop_path") or ""),
+                    str(data.get("behavior") or ""),
+                    str(data.get("from_zone") or ""),
+                    str(data.get("to_zone") or ""),
                     str(data.get("notes") or ""),
                 ),
             )

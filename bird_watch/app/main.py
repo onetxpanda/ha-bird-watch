@@ -652,18 +652,22 @@ class BirdWatchApp:
                 "crop_path": crop_rel,
                 "clip_path": clip_rel,
                 "clip_crop_path": clip_crop_rel,
+                "behavior": str(meta.get("behavior") or ""),
+                "from_zone": str(meta.get("from_zone") or ""),
+                "to_zone": str(meta.get("to_zone") or ""),
             }
         )
         stats = self.db.stats_summary()
         self.mqtt.publish_sighting(sighting, stats, crop_bytes=crop_bytes or full_bytes)
         log.info(
-            "Sighting #%d: %s (visual=%.2f fused=%.2f audio=%s zone=%s clip=%s)",
+            "Sighting #%d: %s (visual=%.2f fused=%.2f audio=%s zone=%s behavior=%s clip=%s)",
             sighting["id"],
             sighting["species"],
             sighting["visual_confidence"],
             sighting["fused_confidence"],
             sighting["audio_confirmed"],
             sighting["zone_name"] or "porch",
+            sighting.get("behavior") or "-",
             bool(clip_rel),
         )
         return web.json_response({"ok": True, "sighting": sighting})
