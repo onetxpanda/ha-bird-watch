@@ -529,6 +529,27 @@ class BirdWatchDB:
             self._conn.execute("UPDATE sightings SET clip_crop_path=? WHERE id=?", (clip_crop_path, sid))
             self._conn.commit()
 
+    def list_sightings_missing_behavior(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM sightings
+                WHERE false_positive = 0 AND clip_path != '' AND behavior = ''
+                ORDER BY ts ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [self._row_to_sighting(r) for r in rows]
+
+    def update_sighting_behavior(self, sid: int, behavior: str, from_zone: str = "", to_zone: str = "") -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sightings SET behavior=?, from_zone=?, to_zone=? WHERE id=?",
+                (behavior, from_zone, to_zone, sid),
+            )
+            self._conn.commit()
+
     def delete_sighting(self, sid: int) -> bool:
         with self._lock:
             row = self._conn.execute(

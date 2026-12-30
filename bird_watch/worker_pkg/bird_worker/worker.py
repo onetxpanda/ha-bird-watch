@@ -9,8 +9,10 @@ import os
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -374,6 +376,99 @@ class BirdWatchWorker:
         except Exception as exc:
             log.warning("Failed to upload sighting: %s", exc)
 
+    def _backfill_behaviors(self) -> None:
+        """Classify behavior for any existing sightings with saved clips that predate v0.2.16."""
+        try:
+            r = self.sess.get(f"{HUB_URL}/api/worker/backfill/behavior", timeout=10)
+            if r.status_code != 200:
+                return
+            items = r.json().get("sightings") or []
+        except Exception as exc:
+            log.debug("Behavior backfill query skipped: %s", exc)
+            return
+        if not items:
+            return
+        log.info("Backfilling behavior on %d existing sightings...", len(items))
+        zones = self.cfg.get("zones") or []
+        conf_t = max(0.25, float(self.cfg.get("yolo_confidence") or 0.30) - 0.05)
+        recent: dict[str, tuple[float, str]] = {}
+        done = 0
+        for s in items:
+            if self.stop_flag:
+                break
+            sid = int(s["id"])
+            clip_rel = str(s.get("clip_path") or "")
+            clip_name = Path(clip_rel).name if clip_rel else ""
+            if not clip_name:
+                continue
+            zone_id = str(s.get("zone_id") or "")
+            zone_name = str(s.get("zone_name") or "")
+            zone_obj = next((z for z in zones if z.get("id") == zone_id), None)
+            ts_start = float(s.get("ts") or 0.0)
+            ts_end = float(s.get("ended_ts") or ts_start)
+            try:
+                cr = self.sess.get(f"{HUB_URL}/api/worker/media/clips/{clip_name}", timeout=20)
+                if cr.status_code != 200 or len(cr.content) < 5000:
+                    continue
+                with tempfile.TemporaryDirectory(prefix="bwbf_") as td:
+                    tdp = Path(td)
+                    mp4 = tdp / "clip.mp4"
+                    mp4.write_bytes(cr.content)
+                    fdir = tdp / "frames"
+                    fdir.mkdir()
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                            "-i", str(mp4), "-an", "-vf", "fps=2.5,format=yuvj420p",
+                            "-strict", "unofficial", "-frames:v", "20", "-q:v", "2",
+                            str(fdir / "f_%03d.jpg"),
+                        ],
+                        capture_output=True,
+                        timeout=20,
+                    )
+                    sampled_imgs: list[Image.Image] = []
+                    primary_dets: list[tuple[int, dict[str, Any]]] = []
+                    for fp in sorted(fdir.glob("f_*.jpg")):
+                        try:
+                            im = Image.open(fp).convert("RGB")
+                        except Exception:
+                            continue
+                        sampled_imgs.append(im)
+                        fidx = len(sampled_imgs) - 1
+                        det = self.detector.detect_in_zone(im, zone_obj, conf_thresh=conf_t)
+                        if det:
+                            primary_dets.append((fidx, det))
+                    beh = classify_visit_behavior(
+                        sampled_frames=sampled_imgs,
+                        zones=zones,
+                        primary_zone=zone_obj,
+                        primary_dets=primary_dets,
+                        detector=self.detector,
+                        conf_thresh=conf_t,
+                        recent_zone_visits=recent,
+                        visit_started_ts=ts_start,
+                    )
+                    if zone_id:
+                        recent[zone_id] = (ts_end, zone_name)
+                    pr = self.sess.post(
+                        f"{HUB_URL}/api/worker/sighting/{sid}/behavior",
+                        json=beh,
+                        timeout=10,
+                    )
+                    if pr.status_code == 200:
+                        done += 1
+                        log.info(
+                            "Backfilled sighting #%d (%s): %s%s",
+                            sid,
+                            zone_name or "Porch",
+                            beh.get("behavior"),
+                            f" ({beh['from_zone']} -> {beh['to_zone']})" if beh.get("from_zone") and beh.get("to_zone") else "",
+                        )
+            except Exception as exc:
+                log.warning("Backfill failed on sighting #%d: %s", sid, exc)
+        if done:
+            log.info("Behavior backfill complete (%d/%d updated)", done, len(items))
+
     def run(self) -> None:
         def _sig(signum: int, frame: Any) -> None:
             self.stop_flag = True
@@ -389,6 +484,8 @@ class BirdWatchWorker:
             except Exception as exc:
                 log.warning("Waiting for Bird Watch hub (%s): %s", HUB_URL, exc)
                 time.sleep(5)
+
+        self._backfill_behaviors()
 
         last_checkin = 0.0
         last_frame_ts = 0.0

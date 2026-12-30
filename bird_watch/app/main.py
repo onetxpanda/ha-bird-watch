@@ -485,6 +485,9 @@ class BirdWatchApp:
         app.router.add_get("/api/worker/config", self._w_config)
         app.router.add_get("/api/worker/prototypes", self._w_prototypes)
         app.router.add_get("/api/worker/media/crops/{name}", self._w_crop_media)
+        app.router.add_get("/api/worker/media/clips/{name}", self._w_clip_media)
+        app.router.add_get("/api/worker/backfill/behavior", self._w_list_missing_behavior)
+        app.router.add_post("/api/worker/sighting/{sid}/behavior", self._w_update_sighting_behavior)
         app.router.add_post("/api/worker/checkin", self._w_checkin)
         app.router.add_post("/api/worker/sighting", self._w_upload_sighting)
         app.router.add_post("/api/worker/sighting/{sid}/media", self._w_update_sighting_media)
@@ -568,6 +571,33 @@ class BirdWatchApp:
         if not p.is_file():
             return web.Response(status=404, text="Not found")
         return web.FileResponse(p, headers={"Content-Type": "image/jpeg"})
+
+    async def _w_clip_media(self, request: web.Request) -> web.Response:
+        self._require_worker(request)
+        name = request.match_info["name"]
+        if "/" in name or "\\" in name or ".." in name:
+            return web.Response(status=400, text="Bad path")
+        p = self.db.media_dir / "clips" / name
+        if not p.is_file():
+            return web.Response(status=404, text="Not found")
+        return web.FileResponse(p, headers={"Content-Type": "video/mp4"})
+
+    async def _w_list_missing_behavior(self, request: web.Request) -> web.Response:
+        self._require_worker(request)
+        items = self.db.list_sightings_missing_behavior(limit=100)
+        return web.json_response({"sightings": items})
+
+    async def _w_update_sighting_behavior(self, request: web.Request) -> web.Response:
+        self._require_worker(request)
+        sid = int(request.match_info["sid"])
+        if not self.db.get_sighting(sid):
+            return web.json_response({"error": "Not found"}, status=404)
+        body = await request.json()
+        behavior = str(body.get("behavior") or "").strip()
+        from_zone = str(body.get("from_zone") or "").strip()
+        to_zone = str(body.get("to_zone") or "").strip()
+        self.db.update_sighting_behavior(sid, behavior, from_zone, to_zone)
+        return web.json_response({"ok": True, "id": sid, "behavior": behavior, "from_zone": from_zone, "to_zone": to_zone})
 
     async def _w_checkin(self, request: web.Request) -> web.Response:
         w = self._require_worker(request)
