@@ -376,8 +376,6 @@ class BirdWatchWorker:
                     last_checkin = now_m
 
                 detect_every = float(self.cfg.get("detect_every_s") or 2.0)
-                if self.device == "cpu" and not self.active_visits:
-                    detect_every = max(detect_every, 4.0)
                 if self.stream and (now_m - last_detect >= detect_every):
                     frame = self.stream.get_clean_frame(last_used_ts=last_frame_ts)
                     if frame is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any
 
@@ -37,6 +38,19 @@ def _laplacian_sharpness(img: Image.Image) -> float:
         - 4.0 * arr[1:-1, 1:-1]
     )
     return float(np.var(lap))
+
+
+def _lift_dark_crop(img: Image.Image, target_mean: float = 105.0) -> Image.Image:
+    """Apply fast LUT gamma shadow-lift when a backlit/shadowed crop is very dark."""
+    arr = np.asarray(img.convert("L"), dtype=np.float32)
+    m = float(np.mean(arr)) if arr.size else 255.0
+    if m >= 75.0:
+        return img
+    gamma = max(0.38, min(0.85, math.log(target_mean / 255.0) / math.log(max(m / 255.0, 0.04))))
+    lut = [min(255, int(round(((i / 255.0) ** gamma) * 255.0))) for i in range(256)]
+    if img.mode == "RGB":
+        return img.point(lut * 3)
+    return img.convert("RGB").point(lut * 3)
 
 
 def make_display_crop(
@@ -107,8 +121,11 @@ class BirdDetector:
                 x1, y1 = max(0, int(z["x1"] * 3.2)), max(0, int(z["y1"] * 1.8))
                 x2, y2 = min(320, int(z["x2"] * 3.2)), min(180, int(z["y2"] * 1.8))
                 roi_d = diff[y1:y2, x1:x2]
-                if roi_d.size > 0 and float(np.mean(roi_d > 14)) > 0.015:
-                    active_nests.add(str(z["id"]))
+                if roi_d.size > 0:
+                    roi_lum = float(np.mean(thumb[y1:y2, x1:x2]))
+                    thr = max(5.0, min(14.0, roi_lum * 0.16))
+                    if float(np.mean(roi_d > thr)) > 0.015:
+                        active_nests.add(str(z["id"]))
         global_motion = float(np.mean(diff > 18)) > 0.006
         return active_nests, global_motion
 
@@ -130,19 +147,25 @@ class BirdDetector:
         self._bg_frame[mask] = (1.0 - alpha) * self._bg_frame[mask] + alpha * frame_gray[mask]
         self._bg_frames_seen += 1
 
-    def _bbox_foreground_score(self, frame_gray: np.ndarray, bbox: list[float], w: int, h: int) -> tuple[float, float]:
-        """Return (changed_pixel_fraction, p90_abs_diff) inside bbox vs static background model."""
+    def _bbox_foreground_score(
+        self, frame_gray: np.ndarray, bbox: list[float], w: int, h: int
+    ) -> tuple[float, float, float]:
+        """Return (changed_pixel_fraction, p90_abs_diff, adaptive_p90_thresh) vs static background."""
         if self._bg_frame is None or self._bg_frames_seen < 3:
-            return 1.0, 255.0
+            return 1.0, 255.0, 20.0
         bh_g, bw_g = frame_gray.shape
         gx1 = max(0, int((bbox[0] / max(1, w)) * bw_g))
         gy1 = max(0, int((bbox[1] / max(1, h)) * bh_g))
         gx2 = min(bw_g, max(gx1 + 2, int((bbox[2] / max(1, w)) * bw_g)))
         gy2 = min(bh_g, max(gy1 + 2, int((bbox[3] / max(1, h)) * bh_g)))
-        patch = np.abs(frame_gray[gy1:gy2, gx1:gx2] - self._bg_frame[gy1:gy2, gx1:gx2])
+        bg_patch = self._bg_frame[gy1:gy2, gx1:gx2]
+        patch = np.abs(frame_gray[gy1:gy2, gx1:gx2] - bg_patch)
         if patch.size == 0:
-            return 0.0, 0.0
-        return float(np.mean(patch > 16.0)), float(np.percentile(patch, 90))
+            return 0.0, 0.0, 20.0
+        bg_lum = max(20.0, float(np.mean(bg_patch)))
+        px_thr = max(5.0, min(16.0, bg_lum * 0.16))
+        p90_thr = max(7.0, min(20.0, bg_lum * 0.22))
+        return float(np.mean(patch > px_thr)), float(np.percentile(patch, 90)), p90_thr
 
     def detect(
         self,
@@ -183,7 +206,7 @@ class BirdDetector:
             ph = int((zy2 - zy1) * 0.18)
             cx1, cy1 = max(0, zx1 - pw), max(0, zy1 - ph)
             cx2, cy2 = min(w, zx2 + pw), min(h, zy2 + ph)
-            crop = img.crop((cx1, cy1, cx2, cy2))
+            crop = _lift_dark_crop(img.crop((cx1, cy1, cx2, cy2)))
             res = self.model.predict(
                 crop,
                 classes=[COCO_BIRD_CLASS],
@@ -266,11 +289,11 @@ class BirdDetector:
             bw, bh = bx2 - bx1, by2 - by1
             if bw < 24 or bh < 24:
                 continue
-            fg_frac, fg_p90 = self._bbox_foreground_score(frame_gray, det["bbox"], w, h)
-            if not force_scan and fg_frac < 0.04 and fg_p90 < 20.0:
+            fg_frac, fg_p90, p90_thr = self._bbox_foreground_score(frame_gray, det["bbox"], w, h)
+            if not force_scan and fg_frac < 0.04 and fg_p90 < p90_thr:
                 log.debug(
-                    "Skipping static background detection in %s (conf=%.2f, fg_frac=%.3f, p90=%.1f)",
-                    det["zone_name"], det["conf"], fg_frac, fg_p90,
+                    "Skipping static background detection in %s (conf=%.2f, fg_frac=%.3f, p90=%.1f < %.1f)",
+                    det["zone_name"], det["conf"], fg_frac, fg_p90, p90_thr,
                 )
                 continue
             # Extract tight padded crop for BioCLIP-2 + crisp 16:10 native-4K crop for UI cover
@@ -279,10 +302,10 @@ class BirdDetector:
             py1 = max(0, int(by1 - pad))
             px2 = min(w, int(bx2 + pad))
             py2 = min(h, int(by2 + pad))
-            crop_img = img.crop((px1, py1, px2, py2))
+            crop_img = _lift_dark_crop(img.crop((px1, py1, px2, py2)))
             bird_tight = img.crop((max(0, int(bx1)), max(0, int(by1)), min(w, int(bx2)), min(h, int(by2))))
             det["crop_img"] = crop_img
-            det["display_crop"] = make_display_crop(img, det["bbox"])
+            det["display_crop"] = _lift_dark_crop(make_display_crop(img, det["bbox"]))
             det["sharpness"] = _laplacian_sharpness(bird_tight)
             det["fg_frac"] = round(fg_frac, 3)
             det["bbox_pct"] = [
@@ -313,7 +336,7 @@ class BirdDetector:
             pw, ph = int((zx2 - zx1) * 0.18), int((zy2 - zy1) * 0.18)
             cx1, cy1 = max(0, zx1 - pw), max(0, zy1 - ph)
             cx2, cy2 = min(w, zx2 + pw), min(h, zy2 + ph)
-            crop = img.crop((cx1, cy1, cx2, cy2))
+            crop = _lift_dark_crop(img.crop((cx1, cy1, cx2, cy2)))
             imgsz = 640
         else:
             cx1, cy1 = 0, 0
@@ -350,8 +373,8 @@ class BirdDetector:
                     "conf": conf,
                     "zone_id": zone["id"] if zone else "",
                     "zone_name": zone["name"] if zone else "Porch",
-                    "crop_img": img.crop((px1, py1, px2, py2)),
-                    "display_crop": make_display_crop(img, [gx1, gy1, gx2, gy2]),
+                    "crop_img": _lift_dark_crop(img.crop((px1, py1, px2, py2))),
+                    "display_crop": _lift_dark_crop(make_display_crop(img, [gx1, gy1, gx2, gy2])),
                     "sharpness": sharp,
                     "bbox_pct": [
                         round(gx1 / w * 100.0, 2),
