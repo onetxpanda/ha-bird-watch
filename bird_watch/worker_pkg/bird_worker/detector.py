@@ -201,9 +201,9 @@ class BirdDetector:
             zy2 = min(h, int((z["y2"] / 100.0) * h))
             if zx2 - zx1 < 40 or zy2 - zy1 < 40:
                 continue
-            # Pad crop 18% around nest zone so birds perched on the rim are fully inside
-            pw = int((zx2 - zx1) * 0.18)
-            ph = int((zy2 - zy1) * 0.18)
+            # Pad crop 25% around nest zone so birds perched on the rim/beam are fully inside
+            pw = int((zx2 - zx1) * 0.25)
+            ph = int((zy2 - zy1) * 0.25)
             cx1, cy1 = max(0, zx1 - pw), max(0, zy1 - ph)
             cx2, cy2 = min(w, zx2 + pw), min(h, zy2 + ph)
             crop = _lift_dark_crop(img.crop((cx1, cy1, cx2, cy2)))
@@ -333,7 +333,7 @@ class BirdDetector:
             zy1 = max(0, int((zone["y1"] / 100.0) * h))
             zx2 = min(w, int((zone["x2"] / 100.0) * w))
             zy2 = min(h, int((zone["y2"] / 100.0) * h))
-            pw, ph = int((zx2 - zx1) * 0.18), int((zy2 - zy1) * 0.18)
+            pw, ph = int((zx2 - zx1) * 0.25), int((zy2 - zy1) * 0.25)
             cx1, cy1 = max(0, zx1 - pw), max(0, zy1 - ph)
             cx2, cy2 = min(w, zx2 + pw), min(h, zy2 + ph)
             crop = _lift_dark_crop(img.crop((cx1, cy1, cx2, cy2)))

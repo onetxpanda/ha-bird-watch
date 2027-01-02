@@ -300,10 +300,18 @@ class BirdWatchWorker:
         crop_pct = best_seed["bbox_pct"] if best_seed else None
         if self.clips:
             clip_mp4, clip_crop_mp4, sampled_jpgs = self.clips.extract_visit_media(
-                max_segments=2, sample_fps=2.5, max_frames=20, crop_pct=crop_pct, zone_pct=zone_pct
+                sample_fps=2.0,
+                max_frames=90,
+                crop_pct=crop_pct,
+                zone_pct=zone_pct,
+                start_ts=visit.started_ts,
+                end_ts=visit.last_seen_ts,
+                pre_pad_s=6.0,
+                post_pad_s=6.0,
+                max_duration_s=45.0,
             )
 
-        # Mine the actual 20fps visit clip for a sharper perched frame AND track behavior across full 8s clip
+        # Mine the full visit clip for sharper perched frames AND track behavior across the entire video
         sampled_imgs: list[Image.Image] = []
         primary_clip_dets: list[tuple[int, dict[str, Any]]] = []
         conf_t = max(0.25, float(self.cfg.get("yolo_confidence") or 0.30) - 0.05)
@@ -329,7 +337,7 @@ class BirdWatchWorker:
                 except Exception:
                     continue
             if mined:
-                log.info("Refined visit in %s with %d sharp video frames", visit.zone_name, mined)
+                log.info("Refined visit in %s with %d sharp video frames (%d clip frames scanned)", visit.zone_name, mined, len(sampled_imgs))
 
         beh = classify_visit_behavior(
             sampled_frames=sampled_imgs,
@@ -340,6 +348,7 @@ class BirdWatchWorker:
             conf_thresh=conf_t,
             recent_zone_visits=self.recent_zone_visits,
             visit_started_ts=visit.started_ts,
+            switch_window_s=60.0,
         )
         if visit.zone_id:
             self.recent_zone_visits[visit.zone_id] = (visit.last_seen_ts, visit.zone_name)
@@ -359,7 +368,7 @@ class BirdWatchWorker:
         if clip_crop_mp4:
             files["clip_crop"] = ("clip_crop.mp4", clip_crop_mp4, "video/mp4")
         try:
-            r = self.sess.post(f"{HUB_URL}/api/worker/sighting", files=files, timeout=25)
+            r = self.sess.post(f"{HUB_URL}/api/worker/sighting", files=files, timeout=60)
             r.raise_for_status()
             self.visits_uploaded += 1
             s = r.json().get("sighting") or {}
@@ -419,12 +428,12 @@ class BirdWatchWorker:
                     subprocess.run(
                         [
                             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                            "-i", str(mp4), "-an", "-vf", "fps=2.5,format=yuvj420p",
-                            "-strict", "unofficial", "-frames:v", "20", "-q:v", "2",
+                            "-i", str(mp4), "-an", "-vf", "fps=2.0,format=yuvj420p",
+                            "-strict", "unofficial", "-frames:v", "90", "-q:v", "2",
                             str(fdir / "f_%03d.jpg"),
                         ],
                         capture_output=True,
-                        timeout=20,
+                        timeout=45,
                     )
                     sampled_imgs: list[Image.Image] = []
                     primary_dets: list[tuple[int, dict[str, Any]]] = []
@@ -517,7 +526,7 @@ class BirdWatchWorker:
                             now_wall = time.time()
                             for det in dets:
                                 zkey = det["zone_id"] or "porch"
-                                if zkey not in self.active_visits and (now_wall - self.zone_cooldown.get(zkey, 0.0)) < 25.0:
+                                if zkey not in self.active_visits and (now_wall - self.zone_cooldown.get(zkey, 0.0)) < 6.0:
                                     continue
                                 top5, fp_sim = self.classifier.classify_crop(det["crop_img"])
                                 if fp_sim >= 0.86:
@@ -537,13 +546,13 @@ class BirdWatchWorker:
                         except Exception as exc:
                             log.warning("Frame processing error: %s", exc)
 
-                # Finalize visits that ended (>6s quiet) or collected 5 sharp frames / >12s duration
+                # Finalize visits only after the bird has left/entered (>=8s quiet) or hit 35s max visit cap
                 now_wall = time.time()
                 for zkey in list(self.active_visits.keys()):
                     v = self.active_visits[zkey]
                     age = now_wall - v.started_ts
                     quiet = now_wall - v.last_seen_ts
-                    if quiet >= 6.0 or len(v.frames) >= 5 or age >= 12.0:
+                    if quiet >= 8.0 or age >= 35.0:
                         del self.active_visits[zkey]
                         self.zone_cooldown[zkey] = now_wall
                         self._upload_visit(v)

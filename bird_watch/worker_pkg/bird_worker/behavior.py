@@ -93,7 +93,7 @@ def classify_visit_behavior(
         if not active_frames:
             continue
         active_frames.sort(reverse=True)
-        for _, fi in active_frames[:3]:
+        for _, fi in active_frames[:5]:
             try:
                 hit = detector.detect_in_zone(sampled_frames[fi], oz, conf_thresh=conf_thresh)
             except Exception:
@@ -179,10 +179,38 @@ def classify_visit_behavior(
             return {"behavior": "flying_around", "from_zone": "", "to_zone": ""}
 
     # Measure open-porch approach motion before first nest frame vs departure motion after last nest frame
-    pre_slice = open_motion[max(1, i_first - 4) : i_first + 1] if i_first >= 1 else []
-    post_slice = open_motion[min(n_frames - 1, i_last + 1) : min(n_frames, i_last + 6)] if i_last < n_frames - 1 else []
+    # At 2 fps with 6s pre/post pad, scan up to 10 frames (~5s) before i_first and after i_last
+    win_pre_lo = max(1, i_first - 10)
+    win_post_hi = min(n_frames, i_last + 11)
+    pre_slice = open_motion[win_pre_lo : i_first + 1] if i_first >= 1 else []
+    post_slice = open_motion[min(n_frames - 1, i_last + 1) : win_post_hi] if i_last < n_frames - 1 else []
     pre_open = max(pre_slice) if pre_slice else 0.0
     post_open = max(post_slice) if post_slice else 0.0
+
+    # Motion-centroid approach/departure direction in the corridor (toward nest vs away from nest)
+    nz_cx_px = ((px1 + px2) / 2.0) * 3.2
+    nz_cy_px = ((py1 + py2) / 2.0) * 1.8
+
+    def _corridor_motion_trend(lo: int, hi: int) -> float:
+        """Negative = moving TOWARD nest, positive = moving AWAY from nest."""
+        pts: list[tuple[int, float]] = []
+        for idx in range(max(1, lo), min(n_frames, hi)):
+            if open_motion[idx] < 0.003:
+                continue
+            d = diffs[idx - 1]
+            lum_c = float(np.mean(thumbs[idx][corridor_mask]))
+            thr_c = max(6.0, min(16.0, lum_c * 0.16))
+            ys, xs = np.nonzero(corridor_mask & (d > thr_c))
+            if xs.size < 8:
+                continue
+            dist = math.hypot(float(np.mean(xs)) - nz_cx_px, float(np.mean(ys)) - nz_cy_px)
+            pts.append((idx, dist))
+        if len(pts) < 2:
+            return 0.0
+        return pts[-1][1] - pts[0][1]
+
+    pre_trend = _corridor_motion_trend(win_pre_lo, i_first + 1) if has_corridor and i_first >= 2 else 0.0
+    post_trend = _corridor_motion_trend(i_last + 1, win_post_hi) if has_corridor and i_last < n_frames - 2 else 0.0
 
     # Radial trajectory relative to nest center across detections
     radial_delta = 0.0
@@ -195,38 +223,47 @@ def classify_visit_behavior(
         d_last = math.hypot(c_last[0] - nz_cx, c_last[1] - nz_cy) / z_diag
         radial_delta = d_last - d_first  # negative = moving inward, positive = moving outward
 
-    still_at_end = i_last >= n_frames - 2
-    quiet_before_nest = i_first >= 2 and max(nest_motion[1:i_first], default=0.0) < 0.012
-    quiet_after_nest = i_last <= n_frames - 3 and max(nest_motion[i_last + 1 :], default=0.0) < 0.012
+    still_at_end = i_last >= n_frames - 3
+    present_at_start = i_first <= 2
+    quiet_before_nest = i_first >= 3 and max(nest_motion[1:i_first], default=0.0) < 0.012
+    quiet_after_nest = i_last <= n_frames - 4 and max(nest_motion[i_last + 1 :], default=0.0) < 0.012
 
     # Flew in from open porch AND flew right back out without staying -> flying_around
     if (
-        pre_open >= 0.008
-        and post_open >= 0.008
+        pre_open >= 0.006
+        and post_open >= 0.006
         and not still_at_end
-        and (max(pre_open, post_open) / max(1e-5, min(pre_open, post_open))) < 2.0
+        and (max(pre_open, post_open) / max(1e-5, min(pre_open, post_open))) < 1.8
     ):
         return {"behavior": "flying_around", "from_zone": "", "to_zone": ""}
 
     arrive_score = 0.0
     leave_score = 0.0
 
-    if pre_open >= 0.005 and pre_open > post_open * 1.35:
-        arrive_score += 2.0
-    if post_open >= 0.005 and post_open > pre_open * 1.35:
-        leave_score += 2.0
+    # Strong asymmetric open-porch approach vs departure (handles covered roosting pouches too:
+    # bird flies in from porch -> enters pouch & disappears with NO post_open = arriving;
+    # bird emerges from pouch with NO pre_open -> flies away with post_open = leaving)
+    if pre_open >= 0.004 and pre_open > post_open * 1.35:
+        arrive_score += 2.5
+    if post_open >= 0.004 and post_open > pre_open * 1.35:
+        leave_score += 2.5
 
-    if radial_delta <= -0.12:
+    if pre_trend <= -12.0:
+        arrive_score += 1.0
+    if post_trend >= 12.0:
+        leave_score += 1.0
+
+    if radial_delta <= -0.10:
         arrive_score += 1.5
-    elif radial_delta >= 0.12:
+    elif radial_delta >= 0.10:
         leave_score += 1.5
 
     if still_at_end:
-        arrive_score += 1.0
+        arrive_score += 1.2
     if quiet_before_nest and post_open < 0.004 and not (leave_score > 0):
-        arrive_score += 0.8
-    if not still_at_end and quiet_after_nest and pre_open < 0.004 and i_first <= 2:
-        leave_score += 1.0
+        arrive_score += 1.0
+    if present_at_start and not still_at_end and quiet_after_nest and pre_open < 0.004 and post_open >= 0.003:
+        leave_score += 1.2
 
     if arrive_score >= 1.0 and arrive_score > leave_score:
         return {"behavior": "arriving", "from_zone": "", "to_zone": p_name}

@@ -242,9 +242,9 @@ class RollingClipBuffer:
                 "-f",
                 "segment",
                 "-segment_time",
-                "4",
+                "3",
                 "-segment_wrap",
-                "5",
+                "30",
                 "-reset_timestamps",
                 "1",
                 str(self.seg_dir / "seg_%02d.ts"),
@@ -288,43 +288,113 @@ class RollingClipBuffer:
         except Exception:
             return False
 
-    def extract_recent_mp4(self, max_segments: int = 2) -> bytes | None:
+    @staticmethod
+    def _probe_duration(path: Path, default: float = 3.0) -> float:
+        try:
+            pr = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=nw=1:nk=1",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            if pr.returncode == 0 and pr.stdout.strip():
+                val = float(pr.stdout.strip())
+                if 0.2 <= val <= 30.0:
+                    return val
+        except Exception:
+            pass
+        return default
+
+    def extract_recent_mp4(self, max_segments: int = 4) -> bytes | None:
         clip_mp4, _, _ = self.extract_visit_media(max_segments=max_segments, sample_fps=0.0)
         return clip_mp4
 
     def extract_visit_media(
         self,
-        max_segments: int = 2,
-        sample_fps: float = 3.0,
-        max_frames: int = 12,
+        max_segments: int = 6,
+        sample_fps: float = 2.0,
+        max_frames: int = 90,
         crop_pct: list[float] | None = None,
         zone_pct: list[float] | None = None,
+        start_ts: float | None = None,
+        end_ts: float | None = None,
+        pre_pad_s: float = 6.0,
+        post_pad_s: float = 6.0,
+        max_duration_s: float = 45.0,
     ) -> tuple[bytes | None, bytes | None, list[bytes]]:
-        """Stitch recent ring segments into full + native-4K close-up MP4s and sample native-4K JPEGs."""
+        """Stitch ring segments covering [start_ts - pre_pad_s, end_ts + post_pad_s] into full + native-4K close-up MP4s and sampled JPEGs."""
+        now_wall = time.time()
         segs = sorted(
             (p for p in self.seg_dir.glob("seg_*.ts") if p.stat().st_size > 20_000),
             key=lambda p: p.stat().st_mtime,
         )
         if not segs:
             return None, None, []
-        chosen = segs[-(max_segments + 1) : -1] if len(segs) >= 2 else segs[-1:]
+        # Exclude the newest segment if ffmpeg is still actively writing to it
+        completed = segs[:-1] if (len(segs) >= 2 and (now_wall - segs[-1].stat().st_mtime) < 1.2) else segs
+        if not completed:
+            completed = segs[-1:]
+
+        win_start: float | None = None
+        win_dur: float = max_duration_s
+        chosen: list[Path] = []
+        if start_ts and start_ts > 0:
+            eff_end = end_ts if (end_ts and end_ts >= start_ts) else start_ts
+            win_start = start_ts - pre_pad_s
+            win_end = min(eff_end + post_pad_s, win_start + max_duration_s)
+            win_dur = max(12.0, min(max_duration_s, win_end - win_start))
+            chosen = [
+                p
+                for p in completed
+                if p.stat().st_mtime >= (win_start - 1.5) and (p.stat().st_mtime - 5.0) <= (win_end + 1.5)
+            ]
+        if not chosen:
+            chosen = completed[-max(4, max_segments) :]
+            win_dur = min(max_duration_s, max(12.0, len(chosen) * 4.0))
         if not chosen:
             return None, None, []
 
         with tempfile.TemporaryDirectory(prefix="bwclip_") as td:
             tdp = Path(td)
             copies: list[Path] = []
+            copy_mtimes: list[float] = []
             for idx, src in enumerate(chosen):
                 dst = tdp / f"in_{idx}.ts"
                 try:
+                    mt = src.stat().st_mtime
                     shutil.copy2(src, dst)
                     copies.append(dst)
+                    copy_mtimes.append(mt)
                 except OSError:
                     pass
             if not copies:
                 return None, None, []
+
+            lead_trim = 0.0
+            if win_start is not None:
+                seg0_dur = self._probe_duration(copies[0], default=3.0)
+                seg0_start = copy_mtimes[0] - seg0_dur
+                total_span = max(seg0_dur, (copy_mtimes[-1] - seg0_start))
+                raw_trim = win_start - seg0_start
+                if 0.5 < raw_trim < max(0.0, total_span - 4.0):
+                    lead_trim = raw_trim
+
             list_file = tdp / "concat.txt"
             list_file.write_text("\n".join(f"file '{c.name}'" for c in copies) + "\n", encoding="utf-8")
+            trim_args: list[str] = []
+            if lead_trim > 0.5:
+                trim_args += ["-ss", f"{lead_trim:.2f}"]
+            trim_args += ["-t", f"{win_dur:.2f}"]
+
             out_mp4 = tdp / "visit.mp4"
             cmd = [
                 "ffmpeg",
@@ -348,6 +418,7 @@ class RollingClipBuffer:
                 "setpts=PTS-STARTPTS,scale='min(1920,iw)':-2",
                 "-af",
                 "aresample=async=1:first_pts=0",
+                *trim_args,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -362,12 +433,10 @@ class RollingClipBuffer:
                 "96k",
                 "-movflags",
                 "+faststart",
-                "-t",
-                "8",
                 "-y",
                 str(out_mp4),
             ]
-            r = subprocess.run(cmd, capture_output=True, timeout=25)
+            r = subprocess.run(cmd, capture_output=True, timeout=60)
             mp4_bytes = out_mp4.read_bytes() if r.returncode == 0 and self._mp4_has_video(out_mp4) else None
             if mp4_bytes is None:
                 log.warning(
@@ -428,6 +497,7 @@ class RollingClipBuffer:
                     vf_crop,
                     "-af",
                     "aresample=async=1:first_pts=0",
+                    *trim_args,
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -442,12 +512,10 @@ class RollingClipBuffer:
                     "96k",
                     "-movflags",
                     "+faststart",
-                    "-t",
-                    "8",
                     "-y",
                     str(out_crop),
                 ]
-                cr = subprocess.run(ccmd, capture_output=True, timeout=25)
+                cr = subprocess.run(ccmd, capture_output=True, timeout=60)
                 if cr.returncode == 0 and self._mp4_has_video(out_crop):
                     crop_mp4_bytes = out_crop.read_bytes()
 
@@ -474,6 +542,7 @@ class RollingClipBuffer:
                     "-an",
                     "-vf",
                     f"setpts=PTS-STARTPTS,fps={sample_fps},format=yuvj420p",
+                    *trim_args,
                     "-strict",
                     "unofficial",
                     "-frames:v",
@@ -482,7 +551,7 @@ class RollingClipBuffer:
                     "2",
                     str(fdir / "f_%03d.jpg"),
                 ]
-                fr = subprocess.run(fcmd, capture_output=True, timeout=20)
+                fr = subprocess.run(fcmd, capture_output=True, timeout=45)
                 if fr.returncode == 0:
                     for fp in sorted(fdir.glob("f_*.jpg")):
                         try:
