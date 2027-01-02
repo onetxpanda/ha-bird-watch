@@ -157,6 +157,7 @@ class BirdWatchWorker:
         self.frames_checked = 0
         self.visits_uploaded = 0
         self.active_visits: dict[str, VisitAccumulator] = {}
+        self.perched_zones: dict[str, dict[str, Any]] = {}
         self.zone_cooldown: dict[str, float] = {}
         self.recent_zone_visits: dict[str, tuple[float, str]] = {}
 
@@ -521,11 +522,17 @@ class BirdWatchWorker:
                                 img,
                                 zones=self.cfg.get("zones") or [],
                                 conf_thresh=float(self.cfg.get("yolo_confidence") or 0.30),
-                                force_scan=bool(self.active_visits),
+                                force_scan=bool(self.active_visits or self.perched_zones),
                             )
                             now_wall = time.time()
                             for det in dets:
                                 zkey = det["zone_id"] or "porch"
+                                if zkey in self.perched_zones:
+                                    pz = self.perched_zones[zkey]
+                                    pz["last_seen_ts"] = now_wall
+                                    pz["last_img"] = img
+                                    pz["last_det"] = det
+                                    continue
                                 if zkey not in self.active_visits and (now_wall - self.zone_cooldown.get(zkey, 0.0)) < 6.0:
                                     continue
                                 top5, fp_sim = self.classifier.classify_crop(det["crop_img"])
@@ -546,16 +553,47 @@ class BirdWatchWorker:
                         except Exception as exc:
                             log.warning("Frame processing error: %s", exc)
 
-                # Finalize visits only after the bird has left/entered (>=8s quiet) or hit 35s max visit cap
+                # Finalize visits when bird leaves (>=8s quiet) or hits 35s cap (suppressing mid-perch spam until it leaves)
                 now_wall = time.time()
                 for zkey in list(self.active_visits.keys()):
                     v = self.active_visits[zkey]
                     age = now_wall - v.started_ts
                     quiet = now_wall - v.last_seen_ts
-                    if quiet >= 8.0 or age >= 35.0:
+                    if quiet >= 8.0:
                         del self.active_visits[zkey]
                         self.zone_cooldown[zkey] = now_wall
                         self._upload_visit(v)
+                    elif age >= 35.0:
+                        del self.active_visits[zkey]
+                        last_f = v.frames[-1] if v.frames else None
+                        if last_f and zkey != "porch":
+                            self.perched_zones[zkey] = {
+                                "zone_id": v.zone_id,
+                                "zone_name": v.zone_name,
+                                "last_seen_ts": v.last_seen_ts,
+                                "last_img": last_f["full_img"],
+                                "last_det": {
+                                    "crop_img": last_f["crop_img"],
+                                    "display_crop": last_f.get("display_crop") or last_f["crop_img"],
+                                    "conf": last_f["yolo_conf"],
+                                    "sharpness": last_f["sharpness"],
+                                    "bbox_pct": last_f["bbox_pct"],
+                                },
+                                "last_top5": last_f["top5"],
+                            }
+                        self.zone_cooldown[zkey] = now_wall
+                        self._upload_visit(v)
+
+                # When a long-perched bird finally departs (>=8s quiet), capture one clean departure clip
+                for zkey in list(self.perched_zones.keys()):
+                    pz = self.perched_zones[zkey]
+                    if now_wall - pz["last_seen_ts"] >= 8.0:
+                        del self.perched_zones[zkey]
+                        self.zone_cooldown[zkey] = now_wall
+                        dep = VisitAccumulator(pz["zone_id"], pz["zone_name"], pz["last_seen_ts"])
+                        dep.add(pz["last_img"], pz["last_det"], pz["last_top5"])
+                        dep.last_seen_ts = pz["last_seen_ts"]
+                        self._upload_visit(dep)
 
                 time.sleep(0.25)
         finally:
